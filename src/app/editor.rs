@@ -3,6 +3,9 @@ use iced::{Task, clipboard};
 
 use super::App;
 use crate::core::DocumentId;
+use std::time::Duration;
+
+const VIEWPORT_GEOMETRY_SETTLE_DELAY: Duration = Duration::from_millis(80);
 use crate::editor::{
     CaretMotion, EditorAction, EditorPosition, EditorSelection, FunctionEntry, document_end,
 };
@@ -36,6 +39,37 @@ impl App {
                 Task::none()
             };
         }
+
+        let viewport_request = match &action {
+            EditorAction::ViewportChanged {
+                visible_rows,
+                text_width,
+                character_width_milli,
+                font_size_milli,
+                hint_factor_milli,
+            } => self.workspace.document_mut(document_id).map(|document| {
+                let should_defer = document.should_defer_viewport_geometry(
+                    *visible_rows,
+                    *text_width as f32,
+                    *character_width_milli as f32 / 1000.0,
+                    *font_size_milli as f32 / 1000.0,
+                    hint_factor_milli.map(|scale| scale as f32 / 1000.0),
+                );
+                (should_defer, document.next_viewport_geometry_request())
+            }),
+            _ => None,
+        };
+        if let Some((true, request)) = viewport_request {
+            return Task::perform(
+                async move {
+                    tokio::time::sleep(VIEWPORT_GEOMETRY_SETTLE_DELAY).await;
+                    (document_id, request, action)
+                },
+                |(document_id, request, action)| {
+                    Message::ViewportGeometrySettled(document_id, request, action)
+                },
+            );
+        }
         if self.editor_action_blocked_while_indexing(document_id, &action) {
             self.file_status = Some(String::from("Finish loading before editing."));
             return Task::none();
@@ -59,6 +93,28 @@ impl App {
         }
 
         clipboard_task
+    }
+
+    pub(super) fn complete_viewport_geometry(
+        &mut self,
+        document_id: DocumentId,
+        request: u64,
+        action: EditorAction,
+    ) -> Task<Message> {
+        if !matches!(&action, EditorAction::ViewportChanged { .. })
+            || !self
+                .workspace
+                .document(document_id)
+                .is_some_and(|document| document.viewport_geometry_request_is_current(request))
+        {
+            return Task::none();
+        }
+
+        self.apply_editor_action(document_id, action, None);
+        if let Some(document) = self.workspace.document_mut(document_id) {
+            document.finish_session_scroll_restore();
+        }
+        Task::none()
     }
 
     pub(super) fn update_clipboard_read(

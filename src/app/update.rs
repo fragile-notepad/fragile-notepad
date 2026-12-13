@@ -47,7 +47,7 @@ pub(super) fn run(app: &mut App, message: Message) -> Task<Message> {
     let Some(message) = app.lifecycle.admit(message) else {
         return Task::none();
     };
-    let span = crate::perf_trace::span("app_update", format_args!("{message:?}"));
+    let span = crate::perf_trace::span("app_update", format_args!("{}", message.trace_name()));
     let task = app.dispatch(message);
     let reactions = drain(app);
     if let Some(span) = span {

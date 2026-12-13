@@ -50,6 +50,7 @@ pub struct CjkRun {
 #[derive(Debug, Clone, Default)]
 pub struct CjkContext {
     lines: Vec<LineContext>,
+    append_stable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +93,10 @@ impl CjkContext {
             }
         }
 
-        Self::from_sample(&sample)
+        let mut context = Self::from_sample(&sample);
+        context.append_stable =
+            sample.len() == MAX_CONTEXT_BYTES || context.lines.len() == MAX_CONTEXT_LINES;
+        context
     }
 
     /// Returns only this line's hint. Unsampled lines are detected locally by
@@ -156,6 +160,7 @@ impl CjkContext {
                 .into_iter()
                 .map(LineContext::for_text)
                 .collect(),
+            append_stable: false,
         }
     }
 }
@@ -181,6 +186,23 @@ impl CjkContextCache {
             self.key = Some(key);
         }
         Arc::clone(&self.context)
+    }
+
+    /// Reuses the cached context when an append leaves its bounded sample
+    /// unchanged. Call this only for append-only revisions. Other changes
+    /// should use `get_or_update` so the context is rebuilt.
+    pub fn get_or_update_after_append(
+        &mut self,
+        buffer: &EditorBuffer,
+        document_key: u64,
+        previous_revision: u64,
+        revision: u64,
+    ) -> Arc<CjkContext> {
+        if self.key == Some((document_key, previous_revision)) && self.context.append_stable {
+            self.key = Some((document_key, revision));
+            return Arc::clone(&self.context);
+        }
+        self.get_or_update(buffer, document_key, revision)
     }
 }
 

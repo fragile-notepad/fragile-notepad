@@ -99,6 +99,9 @@ impl App {
             ApplicationMessage::EditorAction(document_id, action) => {
                 self.update_editor(document_id, action)
             }
+            ApplicationMessage::ViewportGeometrySettled(document_id, request, action) => {
+                self.complete_viewport_geometry(document_id, request, action)
+            }
             ApplicationMessage::OutlineParseCompleted(result) => {
                 self.complete_outline_parse(result)
             }

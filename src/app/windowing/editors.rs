@@ -160,6 +160,7 @@ impl App {
         };
         let document = match message {
             Message::EditorAction(id, _)
+            | Message::ViewportGeometrySettled(id, _, _)
             | Message::TabSelected(id)
             | Message::TabClosed(id)
             | Message::ResumeDocumentClose(id)

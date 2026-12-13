@@ -95,11 +95,81 @@ impl EditorBuffer {
         self.line_text(index)
     }
 
+    pub(crate) fn visit_wrapped_ascii_lines(
+        &self,
+        columns: usize,
+        mut visit: impl FnMut(usize, usize, usize, bool),
+    ) -> Option<usize> {
+        let columns = columns.max(1);
+        let mut bytes = self
+            .rope
+            .chunks()
+            .flat_map(str::bytes)
+            .enumerate()
+            .peekable();
+        let mut line = 0;
+        let mut line_start = 0;
+        let mut segment_start = 0;
+        let mut last_break = None;
+
+        while let Some((offset, byte)) = bytes.next() {
+            if matches!(byte, b'\r' | b'\n') {
+                let line_length = offset - line_start;
+                visit(line, segment_start, line_length, true);
+
+                let mut next_line_start = offset + 1;
+                if bytes
+                    .peek()
+                    .is_some_and(|(_, next)| is_paired_line_ending(byte, *next))
+                {
+                    next_line_start = bytes.next().expect("paired line ending").0 + 1;
+                }
+                line += 1;
+                line_start = next_line_start;
+                segment_start = 0;
+                last_break = None;
+                continue;
+            }
+
+            if !(b' '..=b'~').contains(&byte) {
+                return Some(line);
+            }
+
+            let column = offset - line_start;
+            while column > segment_start && column + 1 - segment_start > columns {
+                let end = last_break
+                    .take()
+                    .filter(|end| *end > segment_start)
+                    .unwrap_or(column);
+                visit(line, segment_start, end, false);
+                segment_start = end;
+            }
+
+            if (byte == b' ' && bytes.peek().is_none_or(|(_, next)| *next != b' '))
+                || (byte.is_ascii_punctuation() && byte != b'_')
+            {
+                last_break = Some(column + 1);
+            }
+        }
+
+        visit(
+            line,
+            segment_start,
+            self.rope.len_bytes() - line_start,
+            true,
+        );
+        None
+    }
+
     pub fn line_text(&self, index: usize) -> Option<String> {
+        self.line_slice(index).map(|line| line.to_string())
+    }
+
+    pub(crate) fn line_slice(&self, index: usize) -> Option<ropey::RopeSlice<'_>> {
         let start = self.byte_to_char_boundary(*self.line_starts.get(index)?)?;
         let end = self.line_content_end_char(index, start);
 
-        Some(self.rope.slice(start..end).to_string())
+        Some(self.rope.slice(start..end))
     }
 
     /// Copies bounded context around a position without materializing the whole line.

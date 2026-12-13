@@ -167,6 +167,13 @@ impl Document {
             return false;
         }
 
+        let previous_revision = self.revision;
+        let first_changed_line = if reset {
+            0
+        } else {
+            self.buffer.line_count().saturating_sub(1)
+        };
+
         // Invalidate font routing before the new text is measured for wrapping.
         self.revision = self.revision.saturating_add(1);
         if reset {
@@ -183,7 +190,14 @@ impl Document {
             self.buffer.append_text(text);
             let line_count = self.buffer.line_count();
             if self.word_wrap {
-                let context = self.wrap_measurement.map(|_| self.cjk_context());
+                let context = self.wrap_measurement.map(|_| {
+                    self.cjk_context.borrow_mut().get_or_update_after_append(
+                        &self.buffer,
+                        self.id.get(),
+                        previous_revision,
+                        self.revision,
+                    )
+                });
                 self.viewport
                     .sync_unfolded_wrapped_buffer_with_context(&self.buffer, context.as_deref());
             } else {
@@ -194,7 +208,12 @@ impl Document {
         self.selection = EditorSelection::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0));
         self.selection_set = SelectionSet::single(self.selection);
         self.caret_row_affinities.clear();
-        self.syntax_cache.borrow_mut().clear();
+        let mut syntax_cache = self.syntax_cache.borrow_mut();
+        if reset {
+            syntax_cache.clear();
+        } else {
+            syntax_cache.invalidate_from(first_changed_line);
+        }
         true
     }
 
@@ -240,7 +259,12 @@ impl Document {
         self.encoding = encoding;
         self.load_state = DocumentLoadState::Complete;
         self.index_state = DocumentIndexState::Complete;
-        self.refresh_after_text_change();
+        if self.defer_analysis {
+            let last_line = self.buffer.line_count().saturating_sub(1);
+            self.refresh_text_lines(last_line, last_line);
+        } else {
+            self.refresh_after_text_change();
+        }
         true
     }
 

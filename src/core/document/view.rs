@@ -93,7 +93,13 @@ impl Document {
         self.viewport_visible_rows = visible_rows.max(1);
         self.viewport_text_width = text_width.max(1.0);
         self.viewport_character_width = character_width.max(1.0);
+        // Minimized windows can report only a few text columns. Rebuilding a
+        // whole-document wrap map at that size can multiply every line's rows.
+        // The restored geometry will rebuild the map before the editor is shown.
+        let minimized_size = self.viewport_visible_rows <= 1
+            && self.viewport_text_width <= self.viewport_character_width * 8.0;
         if self.word_wrap
+            && !minimized_size
             && (self.viewport.wrap_columns() != Some(self.wrap_columns())
                 || self.viewport.fold_indicator_columns() != self.wrap_fold_indicator_columns()
                 || self.viewport.wrap_measurement() != self.wrap_measurement)
@@ -126,15 +132,18 @@ impl Document {
     }
 
     fn wrap_columns(&self) -> usize {
+        self.wrap_columns_for(self.viewport_text_width, self.viewport_character_width)
+    }
+
+    fn wrap_columns_for(&self, text_width: f32, character_width: f32) -> usize {
         // Keep the insertion caret inside the text area at the end of a full row.
-        let character_width = self.viewport_character_width.max(1.0);
+        let character_width = character_width.max(1.0);
         let marker_width = if self.decorations.settings.show_end_of_line_markers {
             crate::editor::render::end_of_line_marker_reservation(character_width)
         } else {
             0.0
         };
-        let window_columns = ((self.viewport_text_width - marker_width - 2.0).max(1.0)
-            / character_width)
+        let window_columns = ((text_width.max(1.0) - marker_width - 2.0).max(1.0) / character_width)
             .floor()
             .max(1.0) as usize;
         self.wrap_column_limit
@@ -142,10 +151,51 @@ impl Document {
     }
 
     fn wrap_fold_indicator_columns(&self) -> usize {
-        let character_width = self.viewport_character_width.max(1.0);
+        self.wrap_fold_indicator_columns_for(self.viewport_character_width)
+    }
+
+    fn wrap_fold_indicator_columns_for(&self, character_width: f32) -> usize {
+        let character_width = character_width.max(1.0);
         (crate::editor::render::collapsed_fold_indicator_reservation(character_width)
             / character_width)
             .ceil() as usize
+    }
+
+    pub(crate) fn should_defer_viewport_geometry(
+        &self,
+        visible_rows: usize,
+        text_width: f32,
+        character_width: f32,
+        font_size: f32,
+        hint_factor: Option<f32>,
+    ) -> bool {
+        let text_width = text_width.max(1.0);
+        let character_width = character_width.max(1.0);
+        let visible_rows = visible_rows.max(1);
+        let minimized_size = visible_rows <= 1 && text_width <= character_width * 8.0;
+        self.viewport_geometry_initialized
+            && self.word_wrap
+            && !minimized_size
+            && self.viewport.wrap_columns().is_some()
+            && (self.viewport.wrap_columns()
+                != Some(self.wrap_columns_for(text_width, character_width))
+                || self.viewport.fold_indicator_columns()
+                    != self.wrap_fold_indicator_columns_for(character_width)
+                || self.wrap_measurement
+                    != Some(WrapMeasurement::new(
+                        character_width,
+                        font_size,
+                        hint_factor,
+                    )))
+    }
+
+    pub(crate) fn next_viewport_geometry_request(&mut self) -> u64 {
+        self.viewport_geometry_request = self.viewport_geometry_request.wrapping_add(1);
+        self.viewport_geometry_request
+    }
+
+    pub(crate) fn viewport_geometry_request_is_current(&self, request: u64) -> bool {
+        self.viewport_geometry_request == request
     }
 
     /// Returns the exact recovery anchor until the first measured viewport is

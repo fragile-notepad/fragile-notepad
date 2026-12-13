@@ -226,12 +226,57 @@ impl ViewportModel {
         measurement: Option<WrapMeasurement>,
         context: Option<&CjkContext>,
     ) -> Self {
+        let columns = columns.max(1);
+        if folds.collapsed_ranges().next().is_none() {
+            let line_count = buffer.line_count();
+            let mut viewport = Self {
+                line_count,
+                visible_lines: Vec::with_capacity(line_count),
+                document_to_visible: vec![None; line_count],
+                wrap_columns: Some(columns),
+                tab_width: tab_width.max(1),
+                wrapped_segments: Some(Vec::with_capacity(line_count)),
+                collapsed_ranges: Vec::new(),
+                fold_indicator_columns,
+                wrap_measurement: measurement,
+                projections: HashMap::new(),
+                projection_owners: HashMap::new(),
+            };
+
+            if let Some(first_fallback_line) = buffer.visit_wrapped_ascii_lines(
+                columns,
+                |line, start_column, end_column, is_last| {
+                    if start_column == 0 {
+                        viewport.document_to_visible[line] = Some(viewport.visible_lines.len());
+                    }
+                    viewport
+                        .wrapped_segments
+                        .as_mut()
+                        .expect("wrapped segments")
+                        .push(RowSegment {
+                            start_column,
+                            end_column,
+                            start_visual_column: start_column,
+                            end_visual_column: end_column,
+                            is_last,
+                        });
+                    viewport.visible_lines.push(line);
+                },
+            ) {
+                for line in first_fallback_line..line_count {
+                    viewport.append_wrapped_buffer_line(buffer, line, columns, None, context);
+                }
+            }
+            return viewport;
+        }
+
         let mut viewport = Self::new_with_buffer(buffer, folds, tab_width);
         let visible_lines = std::mem::take(&mut viewport.visible_lines);
-        viewport.wrap_columns = Some(columns.max(1));
+        viewport.wrap_columns = Some(columns);
         viewport.fold_indicator_columns = fold_indicator_columns;
         viewport.wrap_measurement = measurement;
         viewport.wrapped_segments = Some(Vec::with_capacity(visible_lines.len()));
+        viewport.visible_lines = Vec::with_capacity(visible_lines.len());
 
         for line in visible_lines {
             if let Some(projection) = viewport.projection(line).cloned() {
@@ -261,10 +306,10 @@ impl ViewportModel {
                     &atomic_ranges,
                 );
                 viewport.visible_lines.resize(segments.len(), line);
-            } else if let Some(text) = buffer.line(line) {
+            } else {
                 let line_columns = viewport.wrapped_line_columns(line, columns);
                 let delimiter = viewport.collapsed_delimiter(line, folds);
-                viewport.append_wrapped_line(line, &text, line_columns, delimiter, context);
+                viewport.append_wrapped_buffer_line(buffer, line, line_columns, delimiter, context);
             }
         }
         for (&source, &owner) in &viewport.projection_owners {
@@ -540,16 +585,14 @@ impl ViewportModel {
         self.document_to_visible.resize(self.line_count, None);
 
         for line in first_line..self.line_count {
-            if let Some(text) = buffer.line(line) {
-                self.append_wrapped_line(line, &text, columns, None, context);
-            }
+            self.append_wrapped_buffer_line(buffer, line, columns, None, context);
         }
     }
 
-    fn append_wrapped_line(
+    fn append_wrapped_buffer_line(
         &mut self,
+        buffer: &EditorBuffer,
         line: usize,
-        text: &str,
         columns: usize,
         delimiter: Option<FoldDelimiter>,
         context: Option<&CjkContext>,
@@ -559,12 +602,12 @@ impl ViewportModel {
         };
 
         self.document_to_visible[line] = Some(self.visible_lines.len());
-        append_wrapped_segments_with_fold(
+        append_wrapped_buffer_line(
             segments,
-            text,
+            buffer,
+            line,
             columns,
             self.tab_width,
-            line,
             self.wrap_measurement,
             context,
             delimiter,
@@ -596,6 +639,60 @@ impl ViewportModel {
             columns.max(1)
         }
     }
+}
+
+fn append_wrapped_buffer_line(
+    segments: &mut Vec<RowSegment>,
+    buffer: &EditorBuffer,
+    line: usize,
+    columns: usize,
+    tab_width: usize,
+    measurement: Option<WrapMeasurement>,
+    context: Option<&CjkContext>,
+    delimiter: Option<FoldDelimiter>,
+) {
+    let Some(text) = buffer.line_slice(line) else {
+        return;
+    };
+    if delimiter.is_none() && append_ascii_short_line(segments, &text, columns) {
+        return;
+    }
+    append_wrapped_segments_with_fold(
+        segments,
+        &text.to_string(),
+        columns,
+        tab_width,
+        line,
+        measurement,
+        context,
+        delimiter,
+    );
+}
+
+fn append_ascii_short_line(
+    segments: &mut Vec<RowSegment>,
+    text: &ropey::RopeSlice<'_>,
+    columns: usize,
+) -> bool {
+    let byte_len = text.len_bytes();
+    if byte_len > columns
+        || !text.chunks().all(|chunk| {
+            chunk
+                .bytes()
+                .all(|byte| byte == b' ' || (b'!'..=b'~').contains(&byte))
+        })
+    {
+        return false;
+    }
+
+    segments.push(RowSegment {
+        start_column: 0,
+        end_column: byte_len,
+        start_visual_column: 0,
+        end_visual_column: byte_len,
+        is_last: true,
+    });
+    true
 }
 
 #[allow(clippy::too_many_arguments)]

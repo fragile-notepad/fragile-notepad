@@ -161,6 +161,20 @@ macro_rules! message_catalog {
                     $( $( $(#[$attr])* Self::$variant $(($($arg),*))? => RoutedMessage::$route($domain::$variant $(($($arg),*))?), )* )*
                 }
             }
+            pub(crate) fn trace_name(&self) -> &'static str {
+                if matches!(
+                    self,
+                    Self::EditorAction(_, EditorAction::ViewportChanged { .. })
+                ) {
+                    return "EditorAction::ViewportChanged";
+                }
+                match self {
+                    $( $( $(#[$attr])* Self::$variant $(($($arg),*))? => {
+                        $( $(let _ = $arg;)* )?
+                        stringify!($variant)
+                    }, )* )*
+                }
+            }
             pub(crate) fn shutdown_delivery(&self) -> ShutdownDelivery {
                 if let Self::ForWindow(_, inner) = self { return inner.shutdown_delivery(); }
                 match self {
@@ -396,6 +410,7 @@ message_catalog! {
         SyntaxParsed(arg0: u64, arg1: Result<crate::editor::render::SyntaxParseResult, String>) => Defer,
         Shortcut(arg0: ShortcutCommand) => Reject,
         EditorAction(arg0: DocumentId, arg1: EditorAction) => Reject,
+        ViewportGeometrySettled(arg0: DocumentId, arg1: u64, arg2: EditorAction) => Reject,
         OutlineParseCompleted(arg0: OutlineParseResult) => Defer,
         ClipboardRead(arg0: PasteRequest, arg1: ClipboardReadResult) => Defer,
         ClipboardWritten(arg0: ClipboardWriteResult) => Defer,

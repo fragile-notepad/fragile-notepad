@@ -21,8 +21,14 @@ impl Document {
     /// Captures pending analysis once the text index is complete.
     pub fn analysis_request(&self) -> Option<(EditorBuffer, DocumentAnalysis)> {
         (self.analysis_pending && self.has_complete_text_index()).then(|| {
+            let buffer = if self.buffer.len_bytes() > MAX_FULL_DOCUMENT_ANALYSIS_BYTES {
+                // Large documents still need a completion result, but their text is not analyzed.
+                EditorBuffer::from_text(String::new())
+            } else {
+                self.buffer.clone()
+            };
             (
-                self.buffer.clone(),
+                buffer,
                 DocumentAnalysis {
                     document_id: self.id,
                     revision: self.revision,
@@ -90,7 +96,10 @@ impl Document {
 
 /// Computes folds and guides below the full-analysis size limit.
 pub fn analyze_document(buffer: EditorBuffer, mut result: DocumentAnalysis) -> DocumentAnalysis {
-    if buffer.len_bytes() <= MAX_FULL_DOCUMENT_ANALYSIS_BYTES {
+    if buffer.len_bytes() == 0 {
+        result.folds = FoldModel::default();
+        result.guides.clear();
+    } else if buffer.len_bytes() <= MAX_FULL_DOCUMENT_ANALYSIS_BYTES {
         result.folds =
             IndentBraceFoldProvider::for_syntax(result.indent_width, &result.syntax_token)
                 .compute_fold_model(&buffer);

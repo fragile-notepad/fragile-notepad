@@ -141,7 +141,9 @@ impl App {
     ) -> Task<Message> {
         self.session.loaded = true;
         match result {
-            Ok(session) => self.session.saved = session,
+            Ok(Some(saved)) => self.session.saved = Some(saved),
+            // Create the first snapshot even if startup produces no workspace changes.
+            Ok(None) => self.session.dirty = true,
             Err(error) => {
                 self.session.read_failed = true;
                 self.file_status = Some(format!("Session could not be restored: {error}"));

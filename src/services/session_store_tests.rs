@@ -22,10 +22,13 @@ fn partitioned_text_exceeds_metadata_budget_without_inline_json_expansion() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         publish(&path, &prepared, 1024).await.unwrap();
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(decode(&bytes, &chunks_path(&path), 1024).unwrap(), expected);
-        assert!(decode_snapshot(&bytes, &chunks_path(&path), 1024, false).is_ok());
+        assert!(decode_snapshot(&bytes, &chunks_path(&path), 1024, ReadMode::CheckBackup).is_ok());
         assert!(bytes.len() < 4096);
         assert!(encode_limited(&expected, 4096).is_err());
+        assert_eq!(
+            decode_snapshot(&bytes, &chunks_path(&path), 1024, ReadMode::Restore).unwrap(),
+            Snapshot::Complete(expected)
+        );
     });
     remove_empty_test_directory(directory);
 }
@@ -62,7 +65,69 @@ fn corrupt_session_falls_back_without_deleting_files() {
             std::fs::read(path.with_extension("unreadable.json")).unwrap(),
             bytes
         );
-        assert_eq!(load_from(&previous_path(&path)).await.unwrap(), Some(first));
+        assert_eq!(read_previous(&path).await, Snapshot::Complete(first));
+    });
+    remove_empty_test_directory(directory);
+}
+
+#[test]
+fn missing_shared_chunk_keeps_intact_tabs_and_allows_new_saves() {
+    let directory = test_dir("missing-chunk");
+    let path = directory.join("session.json");
+    let writer = SessionWriter::default();
+    let mut saved = session("latest only");
+    saved.documents.extend(session("shared").documents);
+    saved.documents.extend(session("intact").documents);
+    saved.version = 2;
+    saved.active_index = 2;
+    saved.windows = vec![
+        SessionWindow {
+            document_indices: vec![0],
+            ..Default::default()
+        },
+        SessionWindow {
+            document_indices: vec![1, 2],
+            active_index: 1,
+            ..Default::default()
+        },
+    ];
+    saved.focused_window = Some(1);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        writer.enqueue(session("shared")).unwrap();
+        writer.flush(&path).await.unwrap();
+        writer.enqueue(saved).unwrap();
+        writer.flush(&path).await.unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let remove_chunk = |text: &str| {
+            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+            std::fs::remove_file(chunks_path(&path).join(hash)).unwrap();
+        };
+
+        remove_chunk("latest only");
+        let fallback = load_with_fallback(&path).await.unwrap();
+        assert_eq!(fallback.session, Some(session("shared")));
+
+        remove_chunk("shared");
+        let loaded = load_with_fallback(&path).await.unwrap();
+        assert!(loaded.warning.is_some());
+        let recovered = loaded.session.unwrap();
+        recovered.validate().unwrap();
+        assert_eq!(recovered.documents, session("intact").documents);
+        assert_eq!(recovered.windows.len(), 1);
+        assert_eq!(recovered.windows[0].document_indices, vec![0]);
+        assert_eq!(recovered.focused_window, Some(0));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        writer.enqueue(session("new edits")).unwrap();
+        writer.flush(&path).await.unwrap();
+        assert_eq!(
+            load_with_fallback(&path).await.unwrap().session,
+            Some(session("new edits"))
+        );
+        assert_eq!(
+            std::fs::read(path.with_extension("unreadable.json")).unwrap(),
+            original
+        );
     });
     remove_empty_test_directory(directory);
 }
@@ -81,12 +146,12 @@ fn failed_manifest_publication_preserves_last_complete_recovery() {
         std::fs::create_dir(previous_path(&path)).unwrap();
         writer.enqueue(session("new unsaved edits")).unwrap();
         assert!(writer.flush(&path).await.is_err());
-        assert_eq!(load_from(&path).await.unwrap(), Some(expected));
+        assert_eq!(read_current(&path).await, Snapshot::Complete(expected));
         std::fs::remove_dir(previous_path(&path)).unwrap();
         writer.flush(&path).await.unwrap();
         assert_eq!(
-            load_from(&path).await.unwrap(),
-            Some(session("new unsaved edits"))
+            read_current(&path).await,
+            Snapshot::Complete(session("new unsaved edits"))
         );
     });
     remove_empty_test_directory(directory);
@@ -102,7 +167,7 @@ fn invalid_names_oversized_chunks_and_metadata_are_rejected() {
     manifest.recovery[0].as_mut().unwrap()[0] = "../outside".into();
     let bytes = serde_json::to_vec(&manifest).unwrap();
     assert!(
-        decode(&bytes, &directory, 4)
+        decode_snapshot(&bytes, &directory, 4, ReadMode::Restore)
             .unwrap_err()
             .contains("chunk name")
     );
@@ -110,7 +175,7 @@ fn invalid_names_oversized_chunks_and_metadata_are_rejected() {
     std::fs::write(directory.join(hash), b"oversized").unwrap();
     let bytes = serde_json::to_vec(&manifest).unwrap();
     assert!(
-        decode(&bytes, &directory, 4)
+        decode_snapshot(&bytes, &directory, 4, ReadMode::Restore)
             .unwrap_err()
             .contains("integrity")
     );
@@ -150,10 +215,13 @@ fn garbage_collection_keeps_both_committed_generations() {
             writer.enqueue(session(text)).unwrap();
             writer.flush(&path).await.unwrap();
         }
-        assert_eq!(load_from(&path).await.unwrap(), Some(session("third")));
         assert_eq!(
-            load_from(&previous_path(&path)).await.unwrap(),
-            Some(session("second"))
+            read_current(&path).await,
+            Snapshot::Complete(session("third"))
+        );
+        assert_eq!(
+            read_previous(&path).await,
+            Snapshot::Complete(session("second"))
         );
         let root = chunks_path(&path);
         assert!(
@@ -206,16 +274,17 @@ fn unchanged_chunks_are_reused_and_damaged_chunks_are_repaired() {
         );
 
         std::fs::remove_file(&chunk).unwrap();
-        let missing = load_with_fallback(&path).await;
-        assert!(missing.is_err()); // Both snapshots reference the missing chunk.
+        let missing = load_with_fallback(&path).await.unwrap();
+        assert!(missing.session.is_none());
+        assert!(missing.warning.is_some());
         std::fs::write(&chunk, b"damaged shared chunk").unwrap();
         writer.enqueue(changed_view.clone()).unwrap();
         writer.flush(&path).await.unwrap();
         assert_eq!(std::fs::read(&chunk).unwrap(), b"same recovery bytes");
-        assert_eq!(load_from(&path).await.unwrap(), Some(changed_view));
+        assert_eq!(read_current(&path).await, Snapshot::Complete(changed_view));
         assert_eq!(
-            load_from(&previous_path(&path)).await.unwrap(),
-            Some(session_with_cursor(&expected, 1))
+            read_previous(&path).await,
+            Snapshot::Complete(session_with_cursor(&expected, 1))
         );
     });
     remove_empty_test_directory(directory);
@@ -285,6 +354,17 @@ fn test_dir(name: &str) -> PathBuf {
             .as_nanos()
     ))
 }
+
+async fn read_current(path: &Path) -> Snapshot {
+    load_from(path, &chunks_path(path)).await.unwrap()
+}
+
+async fn read_previous(path: &Path) -> Snapshot {
+    load_from(&previous_path(path), &chunks_path(path))
+        .await
+        .unwrap()
+}
+
 fn session(text: &str) -> Session {
     Session {
         documents: vec![SessionDocument {
@@ -318,7 +398,7 @@ fn roundtrip_and_reverse_polling_keep_latest_session() {
         let (a, b) = futures::join!(new, old);
         a.unwrap();
         b.unwrap();
-        assert_eq!(load_from(&path).await.unwrap(), Some(latest));
+        assert_eq!(read_current(&path).await, Snapshot::Complete(latest));
     });
     std::fs::remove_file(path).unwrap();
     remove_empty_test_directory(directory);
@@ -336,7 +416,10 @@ fn malformed_and_unknown_versions_are_rejected_without_changing_file() {
             br#"{"version":2,"documents":[],"active_index":0,"windows":[{}]}"#,
         ] {
             std::fs::write(&path, bytes).unwrap();
-            assert!(load_from(&path).await.is_err(), "{bytes:?}");
+            assert!(
+                load_from(&path, &chunks_path(&path)).await.is_err(),
+                "{bytes:?}"
+            );
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
     });
@@ -377,7 +460,7 @@ fn legacy_and_multiwindow_sessions_load_without_changing_file() {
         ] {
             let bytes = encode(&expected).unwrap();
             std::fs::write(&path, &bytes).unwrap();
-            assert_eq!(load_from(&path).await.unwrap(), Some(expected));
+            assert_eq!(read_current(&path).await, Snapshot::Complete(expected));
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
     });
@@ -425,7 +508,7 @@ fn failed_write_retains_snapshot_for_retry() {
         assert!(writer.flush(&path).await.is_err());
         std::fs::remove_file(&directory).unwrap();
         writer.flush(&path).await.unwrap();
-        assert_eq!(load_from(&path).await.unwrap(), Some(expected));
+        assert_eq!(read_current(&path).await, Snapshot::Complete(expected));
     });
     std::fs::remove_file(path).unwrap();
     remove_empty_test_directory(directory);
@@ -462,7 +545,7 @@ fn a_new_snapshot_during_a_write_is_flushed_before_completion() {
         assert!(writer.writing.try_lock().is_err());
         writer.enqueue(expected.clone()).unwrap();
         in_flight.await.unwrap();
-        assert_eq!(load_from(&path).await.unwrap(), Some(expected));
+        assert_eq!(read_current(&path).await, Snapshot::Complete(expected));
     });
     std::fs::remove_file(path).unwrap();
     remove_empty_test_directory(directory);

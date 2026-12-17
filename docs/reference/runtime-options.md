@@ -42,10 +42,12 @@ file's text.
 Recovery text is stored in `session.chunks/` in chunks of up to 8 MiB.
 The `session.json` manifest allows 16 MiB and 100,000 chunk references;
 legacy inline sessions allow 256 MiB.
-If the latest snapshot is damaged, the editor tries `session.previous.json`
-and warns that recent edits may be missing. Damaged manifests are retained as
-`session.unreadable.json`. To clear recovery, close the editor and remove these
-three JSON files and `session.chunks/` together.
+If `session.json` is missing or damaged, the editor tries `session.previous.json`
+and warns that recent edits may be missing. If neither snapshot is complete
+because recovery files are missing, the editor skips the affected tabs, shows
+a warning, and continues saving sessions. The next save creates `session.json`
+and keeps any damaged copy as `session.unreadable.json`. To clear recovery,
+close the editor and remove these three JSON files and `session.chunks/` together.
 
 | Platform | Configuration directory |
 | --- | --- |

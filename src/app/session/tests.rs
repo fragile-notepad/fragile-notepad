@@ -14,6 +14,23 @@ fn ready(saved: Session) -> App {
 }
 
 #[test]
+fn missing_session_schedules_the_first_save_after_startup() {
+    let (mut app, _) = App::new_with_options(StartupOptions::default());
+    let _ = app.update(Message::SettingsLoaded(Ok(None)));
+    let _ = app.update(Message::StartupReady);
+    // Exclude saves triggered by platform-specific new-file defaults.
+    app.session.dirty = false;
+    let _ = app.update(Message::SessionRecoveryLoaded(
+        crate::services::session_store::LoadedSession {
+            session: None,
+            warning: None,
+        },
+    ));
+    assert!(app.session.flush_scheduled());
+    app.snapshot_session().validate().unwrap();
+}
+
+#[test]
 fn previous_recovery_notice_is_visible_and_allows_new_snapshots() {
     let (mut app, _) = App::new_with_options(StartupOptions::default());
     let _ = app.update(Message::SettingsLoaded(Ok(None)));

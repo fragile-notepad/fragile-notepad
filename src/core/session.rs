@@ -104,6 +104,42 @@ impl Default for SessionDocument {
 }
 
 impl Session {
+    /// Remove tabs with missing recovery text from a checked layout. Keep the
+    /// selected tab and focused window when they survive the removal.
+    pub(crate) fn remove_documents(&mut self, missing: &std::collections::HashSet<usize>) {
+        let mut indices = vec![None; self.documents.len()];
+        for (old, document) in std::mem::take(&mut self.documents).into_iter().enumerate() {
+            if !missing.contains(&old) {
+                indices[old] = Some(self.documents.len());
+                self.documents.push(document);
+            }
+        }
+        self.active_index = indices[self.active_index].unwrap_or(0);
+        if self.version == 1 {
+            return;
+        }
+
+        let focused = self.focused_window.take();
+        for (index, mut window) in std::mem::take(&mut self.windows).into_iter().enumerate() {
+            let selected = indices[window.document_indices[window.active_index]];
+            window.document_indices = window
+                .document_indices
+                .iter()
+                .filter_map(|&i| indices[i])
+                .collect();
+            if window.document_indices.is_empty() {
+                continue;
+            }
+            window.active_index = selected
+                .and_then(|active| window.document_indices.iter().position(|&i| i == active))
+                .unwrap_or(0);
+            if focused == Some(index) {
+                self.focused_window = Some(self.windows.len());
+            }
+            self.windows.push(window);
+        }
+    }
+
     /// Return a uniform layout without mutating legacy recovery metadata.
     /// Converts version 1 to a single window; does not check saved values.
     pub fn normalized_windows(&self) -> Vec<SessionWindow> {

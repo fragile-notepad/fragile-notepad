@@ -146,30 +146,6 @@ pub async fn load_session() -> Result<LoadedSession, String> {
     load_with_fallback(&session_path()?).await
 }
 
-async fn load_with_fallback(path: &Path) -> Result<LoadedSession, String> {
-    match load_from(path).await {
-        Ok(Some(session)) => Ok(LoadedSession {
-            session: Some(session),
-            warning: None,
-        }),
-        current => match load_from(&previous_path(path)).await {
-            Ok(Some(session)) => Ok(LoadedSession {
-                session: Some(session),
-                warning: Some(format!(
-                    "Recovered the previous session snapshot; latest recovery is unavailable ({}). Recent edits may be missing. Original recovery files were preserved.",
-                    current
-                        .err()
-                        .unwrap_or_else(|| "latest snapshot missing".into())
-                )),
-            }),
-            _ => current.map(|session| LoadedSession {
-                session,
-                warning: None,
-            }),
-        },
-    }
-}
-
 /// Queues a snapshot immediately, before the returned future is polled.
 /// Newer snapshots can replace pending work; awaiting the future flushes the queue.
 pub(crate) fn save_session(
@@ -214,43 +190,102 @@ async fn read_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String
     Ok(Some(bytes))
 }
 
-async fn load_from(path: &Path) -> Result<Option<Session>, String> {
-    let Some(bytes) = read_limited(path, MAX_SESSION_BYTES).await? else {
-        return Ok(None);
+#[derive(Debug, PartialEq)]
+enum Snapshot {
+    Missing,
+    Complete(Session),
+    Partial { session: Session, skipped: usize },
+}
+
+async fn load_with_fallback(path: &Path) -> Result<LoadedSession, String> {
+    let root = chunks_path(path);
+    let current = load_from(path, &root).await;
+    let reason = match &current {
+        Ok(Snapshot::Complete(_)) => return current.map(Snapshot::into_loaded),
+        Ok(Snapshot::Missing) => "latest snapshot missing",
+        Ok(Snapshot::Partial { .. }) => "recovery files missing",
+        Err(error) => error,
     };
-    let root = chunks_path(&if path.extension().is_some_and(|ext| ext == "json")
-        && path
-            .file_stem()
-            .is_some_and(|stem| stem.to_string_lossy().ends_with(".previous"))
-    {
-        path.with_extension("").with_extension("json")
-    } else {
-        path.to_owned()
-    });
-    tokio::task::spawn_blocking(move || decode(&bytes, &root, CHUNK_BYTES))
-        .await
-        .map_err(|error| error.to_string())?
-        .map(Some)
+
+    // Prefer a complete backup. Use a partial backup only when the latest
+    // snapshot is missing or has no tabs left to restore.
+    match load_from(&previous_path(path), &root).await {
+        Ok(Snapshot::Complete(session)) => Ok(LoadedSession {
+            session: Some(session),
+            warning: Some(format!(
+                "Recovered the previous session snapshot ({reason}). Recent edits may be missing. Original recovery files were preserved."
+            )),
+        }),
+        Ok(previous) if previous.has_tabs() && current.as_ref().is_ok_and(|s| !s.has_tabs()) => {
+            Ok(previous.into_loaded())
+        }
+        _ => current.map(Snapshot::into_loaded),
+    }
 }
 
-fn decode(bytes: &[u8], root: &Path, chunk_bytes: usize) -> Result<Session, String> {
-    decode_snapshot(bytes, root, chunk_bytes, true)
+impl Snapshot {
+    fn has_tabs(&self) -> bool {
+        match self {
+            Self::Missing => false,
+            Self::Complete(session) | Self::Partial { session, .. } => {
+                !session.documents.is_empty()
+            }
+        }
+    }
+
+    fn into_loaded(self) -> LoadedSession {
+        match self {
+            Self::Missing => LoadedSession {
+                session: None,
+                warning: None,
+            },
+            Self::Complete(session) => LoadedSession {
+                session: Some(session),
+                warning: None,
+            },
+            Self::Partial { session, skipped } => {
+                let tabs = if skipped == 1 { "tab" } else { "tabs" };
+                LoadedSession {
+                    session: (!session.documents.is_empty()).then_some(session),
+                    warning: Some(format!(
+                        "Skipped {skipped} {tabs} because recovery files are missing. Session saving will continue."
+                    )),
+                }
+            }
+        }
+    }
 }
 
-/// Check-only mode keeps one chunk and an incomplete UTF-8 suffix in memory.
-/// Restoration also copies the full recovered text.
+async fn load_from(path: &Path, root: &Path) -> Result<Snapshot, String> {
+    let Some(bytes) = read_limited(path, MAX_SESSION_BYTES).await? else {
+        return Ok(Snapshot::Missing);
+    };
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || {
+        decode_snapshot(&bytes, &root, CHUNK_BYTES, ReadMode::Restore)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReadMode {
+    Restore,
+    CheckBackup,
+}
+
 fn decode_snapshot(
     bytes: &[u8],
     root: &Path,
     chunk_bytes: usize,
-    restore_text: bool,
-) -> Result<Session, String> {
+    mode: ReadMode,
+) -> Result<Snapshot, String> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| format!("Invalid session: {error}"))?;
     if value.get("storage_version").is_none() {
         let session: Session = serde_json::from_value(value).map_err(|error| error.to_string())?;
         session.validate()?;
-        return Ok(session);
+        return Ok(Snapshot::Complete(session));
     }
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err("Recovery manifest exceeds the 16 MiB limit".into());
@@ -278,49 +313,88 @@ fn decode_snapshot(
         entry.text = recovery.as_ref().map(|_| String::new());
     }
     session.validate()?;
-    for (entry, recovery) in session.documents.iter_mut().zip(manifest.recovery) {
-        if let Some(hashes) = recovery {
-            let mut text = Vec::new();
-            let mut utf8_tail = Vec::new();
-            for hash in hashes {
-                if !valid_hash(&hash) {
-                    return Err("Invalid recovery chunk name".into());
-                }
-                use std::io::Read;
-                let file = std::fs::File::open(root.join(&hash))
-                    .map_err(|error| format!("Recovery chunk {hash}: {error}"))?;
-                let mut bytes = Vec::new();
-                file.take(chunk_bytes as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|error| error.to_string())?;
-                if bytes.len() > chunk_bytes || blake3::hash(&bytes).to_hex().as_str() != hash {
-                    return Err(format!("Recovery chunk {hash} failed integrity validation"));
-                }
-                if restore_text {
-                    text.len()
-                        .checked_add(bytes.len())
-                        .ok_or_else(|| "Recovery text size overflow".to_string())?;
-                    text.try_reserve(bytes.len()).map_err(|error| format!("Not enough memory to restore recovery text: {error}. Recovery files were preserved."))?;
-                    text.extend_from_slice(&bytes);
-                } else {
-                    utf8_tail.extend_from_slice(&bytes);
-                    match std::str::from_utf8(&utf8_tail) {
-                        Ok(_) => utf8_tail.clear(),
-                        Err(error) if error.error_len().is_none() => {
-                            utf8_tail = utf8_tail[error.valid_up_to()..].to_vec();
-                        }
-                        Err(error) => return Err(format!("Invalid recovery text: {error}")),
-                    }
-                }
+    let mut missing = HashSet::new();
+    for (index, recovery) in manifest.recovery.into_iter().enumerate() {
+        let Some(hashes) = recovery else { continue };
+        match read_text(root, &hashes, chunk_bytes, mode)? {
+            Some(text) => session.documents[index].text = Some(text),
+            None => {
+                missing.insert(index);
             }
-            if !utf8_tail.is_empty() {
-                return Err("Incomplete UTF-8 recovery text".into());
-            }
-            entry.text = Some(String::from_utf8(text).map_err(|error| error.to_string())?);
         }
     }
+
+    if missing.is_empty() {
+        return Ok(Snapshot::Complete(session));
+    }
+    session.remove_documents(&missing);
     session.validate()?;
-    Ok(session)
+    Ok(Snapshot::Partial {
+        session,
+        skipped: missing.len(),
+    })
+}
+
+/// Only a missing file can be skipped on restore. A backup needs every chunk.
+/// When checking a backup, carry only an incomplete UTF-8 suffix between chunks.
+fn read_text(
+    root: &Path,
+    hashes: &[String],
+    chunk_bytes: usize,
+    mode: ReadMode,
+) -> Result<Option<String>, String> {
+    let mut text = Vec::new();
+    for hash in hashes {
+        let Some(bytes) = read_chunk(root, hash, chunk_bytes)? else {
+            return match mode {
+                ReadMode::Restore => Ok(None),
+                ReadMode::CheckBackup => Err(format!("Missing recovery chunk {hash}")),
+            };
+        };
+        text.try_reserve(bytes.len()).map_err(|error| format!(
+            "Not enough memory to restore recovery text: {error}. Recovery files were preserved."
+        ))?;
+        text.extend_from_slice(&bytes);
+        if mode == ReadMode::CheckBackup {
+            match std::str::from_utf8(&text) {
+                Ok(_) => text.clear(),
+                Err(error) if error.error_len().is_none() => {
+                    text.drain(..error.valid_up_to());
+                }
+                Err(error) => return Err(format!("Invalid recovery text: {error}")),
+            }
+        }
+    }
+    if mode == ReadMode::CheckBackup {
+        if !text.is_empty() {
+            return Err("Incomplete UTF-8 recovery text".into());
+        }
+        return Ok(Some(String::new()));
+    }
+    String::from_utf8(text)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+fn read_chunk(root: &Path, hash: &str, chunk_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+
+    if !valid_hash(hash) {
+        return Err("Invalid recovery chunk name".into());
+    }
+    let file = match std::fs::File::open(root.join(hash)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Recovery chunk {hash}: {error}")),
+    };
+    let mut bytes = Vec::new();
+    file.take(chunk_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > chunk_bytes || blake3::hash(&bytes).to_hex().as_str() != hash {
+        return Err(format!("Recovery chunk {hash} failed integrity validation"));
+    }
+    Ok(Some(bytes))
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -330,7 +404,6 @@ fn valid_hash(hash: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-// Chunks can split UTF-8 characters; check-only reads carry the suffix between files.
 fn prepare(mut session: Session, chunk_bytes: usize) -> Result<Prepared, String> {
     session.validate()?;
     let texts: Vec<_> = session
@@ -385,20 +458,9 @@ async fn publish(path: &Path, prepared: &Prepared, chunk_bytes: usize) -> Result
         .cloned()
         .collect();
     let mut written = tokio::task::spawn_blocking(move || {
-        use std::io::Read;
         hashes
             .into_iter()
-            .filter(|hash| {
-                let Ok(file) = std::fs::File::open(check_root.join(hash)) else {
-                    return false;
-                };
-                let mut bytes = Vec::new();
-                file.take(chunk_bytes as u64 + 1)
-                    .read_to_end(&mut bytes)
-                    .is_ok()
-                    && bytes.len() <= chunk_bytes
-                    && blake3::hash(&bytes).to_hex().as_str() == hash
-            })
+            .filter(|hash| matches!(read_chunk(&check_root, hash, chunk_bytes), Ok(Some(_))))
             .collect::<HashSet<_>>()
     })
     .await
@@ -420,14 +482,14 @@ async fn publish(path: &Path, prepared: &Prepared, chunk_bytes: usize) -> Result
     // Only rotate a validated snapshot. Save a corrupt manifest separately
     // so it cannot replace the last valid recovery copy.
     if let Some(bytes) = read_limited(path, MAX_SESSION_BYTES).await? {
-        let original = bytes.clone();
         let check_root = root.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            decode_snapshot(&bytes, &check_root, CHUNK_BYTES, false)
+        let (original, valid) = tokio::task::spawn_blocking(move || {
+            let valid =
+                decode_snapshot(&bytes, &check_root, chunk_bytes, ReadMode::CheckBackup).is_ok();
+            (bytes, valid)
         })
         .await
-        .map_err(|error| error.to_string())?
-        .is_ok();
+        .map_err(|error| error.to_string())?;
         let destination = if valid {
             previous.clone()
         } else {

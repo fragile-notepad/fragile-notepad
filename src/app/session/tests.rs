@@ -420,6 +420,8 @@ fn save_all_on_inactive_recovery_still_rejects_external_edits() {
 
 #[test]
 fn wrapped_session_restores_logical_top_after_provisional_geometry_and_analysis() {
+    use crate::app::tests::test_support::run_task;
+
     let mut original = ready(Session::default());
     let original_id = original.workspace.active_document_id();
     let document = original.workspace.document_mut(original_id).unwrap();
@@ -474,7 +476,7 @@ fn wrapped_session_restores_logical_top_after_provisional_geometry_and_analysis(
     );
 
     let _ = restored.update(Message::EditorAction(id, EditorAction::ScrollToRow(90)));
-    let _ = restored.update(Message::EditorAction(
+    let resize = restored.update(Message::EditorAction(
         id,
         EditorAction::ViewportChanged {
             visible_rows: 6,
@@ -484,6 +486,7 @@ fn wrapped_session_restores_logical_top_after_provisional_geometry_and_analysis(
             hint_factor_milli: None,
         },
     ));
+    run_task(&mut restored, resize);
     assert_eq!(
         restored
             .workspace
@@ -522,6 +525,8 @@ fn legacy_wrapped_sessions_clamp_against_screen_rows_and_clear_horizontal_scroll
 
 #[test]
 fn streamed_session_restores_immediately_when_geometry_was_already_measured() {
+    use crate::app::tests::test_support::run_task;
+
     let mut restored = ready(Session {
         documents: vec![SessionDocument {
             path: Some(std::path::absolute("wrapped-session.txt").unwrap()),
@@ -564,7 +569,7 @@ fn streamed_session_restores_immediately_when_geometry_was_already_measured() {
     );
 
     let _ = restored.update(Message::EditorAction(id, EditorAction::ScrollToRow(30)));
-    let _ = restored.update(Message::EditorAction(
+    let resize = restored.update(Message::EditorAction(
         id,
         EditorAction::ViewportChanged {
             visible_rows: 6,
@@ -574,6 +579,7 @@ fn streamed_session_restores_immediately_when_geometry_was_already_measured() {
             hint_factor_milli: None,
         },
     ));
+    run_task(&mut restored, resize);
     assert_eq!(
         restored
             .workspace

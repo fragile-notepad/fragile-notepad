@@ -167,20 +167,21 @@ fn wrapped_streamed_loading_and_analysis_keep_continuation_rows() {
 
 #[test]
 fn wrapped_caret_affinity_is_preserved_at_row_end_and_cleared_by_reflow() {
-    let mut document = wrapped_document("abcdefghijkl", 4);
-    document.viewport_visible_rows = 1;
-    let position = EditorPosition::new(0, 4);
-    document.set_main_selection(caret(0, 4));
+    // Keep the one-row viewport wide enough to avoid the minimized-window shortcut.
+    let mut document = wrapped_document("abcdefghijkl", 10);
+    document.update_viewport_geometry(1, 82.0, 8.0);
+    let position = EditorPosition::new(0, 10);
+    document.set_main_selection(caret(0, 10));
     document.set_caret_row_affinity(position, 0);
     document.ensure_caret_visible();
     assert_eq!(document.caret_visible_row(), Some(0));
     assert_eq!(document.scroll.first_visible_row, 0);
 
-    // A pixel change that leaves the number of columns unchanged retains the
-    // selected side of the wrap boundary; an actual reflow invalidates it.
-    document.update_viewport_geometry(1, 35.0, 8.0);
+    // One extra pixel still fits ten columns. Narrowing to nine forces reflow.
+    document.update_viewport_geometry(1, 83.0, 8.0);
     assert_eq!(document.caret_visible_row(), Some(0));
-    document.update_viewport_geometry(1, 26.0, 8.0);
+    document.update_viewport_geometry(1, 74.0, 8.0);
+    assert!(document.caret_row_affinities().is_empty());
     assert_eq!(document.caret_visible_row(), Some(1));
     document.ensure_caret_visible();
     assert_eq!(document.scroll.first_visible_row, 1);

@@ -142,11 +142,32 @@ fn prepare_font_profiles() {
     }
 
     // Keep downloaded fonts' notices beside the build artifact for distribution.
-    if let Some(artifact_dir) = out.ancestors().nth(3) {
+    let profile = std::env::var("PROFILE").expect("Cargo build profile");
+    if let Some(artifact_dir) = artifact_dir_for_notices(&out, &profile) {
         std::fs::copy(
             out.join("FONT-NOTICES.txt"),
             artifact_dir.join("FONT-NOTICES.txt"),
         )
         .expect("copy generated font notices");
+    } else {
+        panic!(
+            "could not locate profile artifact directory for FONT-NOTICES.txt from {}",
+            out.display()
+        );
     }
+}
+
+fn artifact_dir_for_notices(out: &std::path::Path, profile: &str) -> Option<std::path::PathBuf> {
+    // Support both legacy (`<profile>/build/<pkg>-<hash>/out`) and Cargo 1.100+
+    // (`<profile>/build/<pkg>/<unit>/out`) layouts.
+    out.ancestors()
+        .find(|dir| {
+            dir.file_name().and_then(|name| name.to_str()) == Some("build")
+                && dir
+                    .parent()
+                    .and_then(|parent| parent.file_name())
+                    .and_then(|name| name.to_str())
+                    == Some(profile)
+        })
+        .and_then(|dir| dir.parent().map(std::path::Path::to_path_buf))
 }

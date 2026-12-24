@@ -29,6 +29,10 @@ cp "$repo_root/assets/icons/file-types/LICENSE" "$package/FILE-TYPE-ICON-NOTICES
 # Cargo writes the notice for this exact artifact, including the complete OFL.
 # A fresh local build may not have the explicit CI preparation directory.
 font_notices="$repo_root/target/release/FONT-NOTICES.txt"
+if [[ ! -f "$font_notices" ]]; then
+    echo "Missing font notices: $font_notices" >&2
+    exit 1
+fi
 if [[ -s "$font_notices" ]]; then
     cp "$font_notices" "$package/"
     if [[ -d "$repo_root/target/font-profiles/prepared/licenses" ]]; then

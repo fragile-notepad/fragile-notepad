@@ -246,7 +246,10 @@ jobs:
           Copy-Item LICENSE dist\package\
           Copy-Item assets\icons\NOTICE.txt dist\package\ICON-NOTICES.txt
           Copy-Item assets\icons\file-types\LICENSE dist\package\FILE-TYPE-ICON-NOTICES.txt
-          if ((Test-Path target\release\FONT-NOTICES.txt) -and ((Get-Item target\release\FONT-NOTICES.txt).Length -gt 0)) {
+          if (!(Test-Path target\release\FONT-NOTICES.txt -PathType Leaf)) {
+            throw "Missing font notices: target\release\FONT-NOTICES.txt"
+          }
+          if ((Get-Item target\release\FONT-NOTICES.txt).Length -gt 0) {
             Copy-Item target\release\FONT-NOTICES.txt dist\package\
             if (Test-Path target\font-profiles\prepared\licenses) {
               Copy-Item target\font-profiles\prepared\licenses dist\package\font-licenses -Recurse
@@ -263,6 +266,10 @@ jobs:
           cp LICENSE dist/package/
           cp assets/icons/NOTICE.txt dist/package/ICON-NOTICES.txt
           cp assets/icons/file-types/LICENSE dist/package/FILE-TYPE-ICON-NOTICES.txt
+          if [[ ! -f target/release/FONT-NOTICES.txt ]]; then
+            echo "Missing font notices: target/release/FONT-NOTICES.txt" >&2
+            exit 1
+          fi
           if [[ -s target/release/FONT-NOTICES.txt ]]; then
             cp target/release/FONT-NOTICES.txt dist/package/
             if [[ -d target/font-profiles/prepared/licenses ]]; then

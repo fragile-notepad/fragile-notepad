@@ -110,11 +110,7 @@ impl App {
             self.workspace.create_window()
         };
         self.workspace.set_current_window(previous);
-        let settings = settings.unwrap_or_else(|| window::Settings {
-            min_size: Some(iced::Size::new(640.0, 400.0)),
-            exit_on_close_request: false,
-            ..window::Settings::default()
-        });
+        let settings = settings.unwrap_or_else(super::placement::editor_settings);
         let (native, open) = window::open(super::operations::custom_chrome(settings));
         self.editor_windows.insert(
             id,
@@ -137,7 +133,13 @@ impl App {
     pub(in crate::app) fn new_editor_window(&mut self) -> Task<Message> {
         // Keyboard and IPC handlers can call this without App::update's guard.
         let cancel = self.cancel_tab_drag();
-        let (id, open) = self.create_editor(false, None);
+        let (id, open) = if self.editor_windows.is_empty()
+            && let Some((_, placement)) = self.session.last_closed_window.take()
+        {
+            self.open_placed_editor(false, placement)
+        } else {
+            self.create_editor(false, None)
+        };
         self.switch_editor(id);
         self.last_active_editor = Some(id);
         self.apply_initial_new_file_defaults();
@@ -151,8 +153,7 @@ impl App {
             | Message::WindowOpened(native)
             | Message::WindowClosed(native)
             | Message::WindowCloseRequested(native)
-            | Message::WindowMaximized(native, _)
-            | Message::WindowGeometry(native, _, _)
+            | Message::WindowPlacementCaptured(native, _)
             | Message::WindowChrome(native, _) => Some(*native),
             Message::WindowPlacementChanged(native) => Some(*native),
             Message::WindowOpenFailed(native, _) => Some(*native),
@@ -273,15 +274,6 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn capture_window_geometry(&self, native: window::Id) -> Task<Message> {
-        if self.editor_id(native).is_none() {
-            return Task::none();
-        }
-        window::position(native).then(move |position| {
-            window::size(native).map(move |size| Message::WindowGeometry(native, position, size))
-        })
-    }
-
     pub(in crate::app) fn remove_editor_window(&mut self, id: EditorWindowId) {
         if !self.workspace.window_tab_ids(id).is_empty() {
             return;
@@ -322,13 +314,24 @@ impl App {
         } else {
             Task::none()
         };
-        self.remove_editor_window(id);
-        let exit = if self.editor_windows.is_empty() && self.settings.exit_on_last_window_close {
-            self.exit_request()
+        let close = if self.editor_windows.len() == 1 {
+            if self.settings.exit_on_last_window_close {
+                // Keep the native editor until shutdown has read its final
+                // placement, including a move that is still being debounced.
+                let exit = self.exit_request();
+                if !self.lifecycle.is_exiting() {
+                    self.workspace.create_untitled();
+                }
+                return Task::batch([search, exit]);
+            }
+            self.session.last_closed_window = Some((native, self.editor_placement(id)));
+            self.refresh_window_state(native)
+                .chain(window::close(native))
         } else {
-            Task::none()
+            window::close(native)
         };
-        Task::batch([search, window::close(native), exit])
+        self.remove_editor_window(id);
+        Task::batch([search, close])
     }
 
     pub(in crate::app) fn editor_open_failed(

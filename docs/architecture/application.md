@@ -94,6 +94,7 @@ Session version 2 stores one document registry together with window membership,
 active tabs, placement, and the last active editor. Version 1 restores into one
 editor. During dragging, snapshots retain the original layout together with
 current recovery text.
+An empty session keeps the last editor's placement in `last_window`.
 
 Recovery captures Rope snapshots and prepares text on a worker. One writer
 preserves snapshot order. See the [session file reference](../reference/runtime-options.md#settings-and-session-files)

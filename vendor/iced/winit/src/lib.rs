@@ -40,13 +40,13 @@ pub use clipboard::Clipboard;
 pub use error::Error;
 pub use proxy::Proxy;
 
+use crate::core::Size;
 use crate::core::backend;
 use crate::core::mouse;
 use crate::core::renderer;
 use crate::core::theme;
 use crate::core::time::Instant;
 use crate::core::widget::operation;
-use crate::core::{Point, Size};
 use crate::futures::futures::channel::mpsc;
 use crate::futures::futures::channel::oneshot;
 use crate::futures::futures::stream;
@@ -3676,17 +3676,12 @@ fn run_action<'a, P, C>(
             }
             window::Action::GetPosition(id, channel) => {
                 if let Some(window) = window_manager.get(id) {
-                    let position = window
-                        .raw
-                        .outer_position()
-                        .map(|position| {
-                            let position = position.to_logical::<f32>(window.raw.scale_factor());
-
-                            Point::new(position.x, position.y)
-                        })
-                        .ok();
-
-                    let _ = channel.send(position);
+                    let _ = channel.send(window.position());
+                }
+            }
+            window::Action::GetPlacement(id, channel) => {
+                if let Some(window) = window_manager.get(id) {
+                    let _ = channel.send(window.placement());
                 }
             }
             window::Action::GetScaleFactor(id, channel) => {
@@ -4319,12 +4314,15 @@ fn run_clipboard<Message: Send>(
 /// Restore placement in native desktop coordinates. Cocoa coordinates are
 /// desktop points; Windows and X11 coordinates are physical desktop pixels.
 fn ensure_window_visible(window: &winit::window::Window) {
+    // A maximized frame can extend beyond the screen. Moving it on Windows
+    // also restores the window, losing both its state and its normal position.
+    if window.is_maximized() || window.is_minimized() == Some(true) || window.fullscreen().is_some()
+    {
+        return;
+    }
     let Ok(position) = window.outer_position() else {
         return;
     };
-    if window.fullscreen().is_some() {
-        return;
-    }
     let size = window.outer_size();
     #[cfg(target_os = "macos")]
     let units = window.scale_factor();

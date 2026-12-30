@@ -1,5 +1,5 @@
 use super::App;
-use crate::core::session::{Session, SessionDocument, SessionWindow};
+use crate::core::session::{Session, SessionDocument, SessionWindow, WindowPlacement};
 use crate::core::{Document, DocumentId, DocumentLoadState};
 use crate::editor::{EditorBuffer, EditorPosition, EditorSelection};
 use crate::message::Message;
@@ -20,6 +20,7 @@ pub(super) struct SessionState {
     saving: bool,
     read_failed: bool,
     saved: Option<Session>,
+    pub(super) last_closed_window: Option<(iced::window::Id, WindowPlacement)>,
     paths: Vec<PathBuf>,
     pending: HashMap<DocumentId, Arc<SessionDocument>>,
     folds: HashMap<DocumentId, Vec<(usize, usize)>>,
@@ -127,6 +128,7 @@ impl SessionState {
             saving: false,
             read_failed: false,
             saved: None,
+            last_closed_window: None,
             paths: options.files,
             pending: HashMap::new(),
             folds: HashMap::new(),
@@ -170,8 +172,12 @@ impl App {
                     .workspace
                     .active_document()
                     .is_some_and(|d| d.path.is_none() && !d.is_dirty && d.buffer.len_bytes() == 0);
-            if !saved.documents.is_empty() {
-                let first_window = self.workspace.current_window_id();
+            let first_window = self.workspace.current_window_id();
+            if saved.documents.is_empty() {
+                if let Some(placement) = saved.last_window {
+                    tasks.push(self.restore_editor_placement(first_window, placement));
+                }
+            } else {
                 if untouched {
                     self.workspace.clear_documents();
                 }
@@ -193,55 +199,15 @@ impl App {
                 }
                 let mut restored_windows = Vec::new();
                 for (index, saved_window) in saved_windows.iter().enumerate() {
+                    let placement = saved_window.placement();
                     let id = if index == 0 {
-                        if let Some(native) = self
-                            .editor_windows
-                            .get(&first_window)
-                            .map(|window| window.native)
-                        {
-                            if let Some([x, y, width, height]) = saved_window.bounds {
-                                tasks.push(iced::window::resize(
-                                    native,
-                                    iced::Size::new(width.max(640.0), height.max(400.0)),
-                                ));
-                                tasks.push(
-                                    iced::window::move_to(native, iced::Point::new(x, y))
-                                        .chain(iced::window::ensure_visible(native)),
-                                );
-                            }
-                            if saved_window.fullscreen {
-                                tasks.push(iced::window::set_mode(
-                                    native,
-                                    iced::window::Mode::Fullscreen,
-                                ));
-                            } else if saved_window.maximized {
-                                tasks.push(iced::window::maximize(native, true));
-                            }
-                        }
+                        tasks.push(self.restore_editor_placement(first_window, placement));
                         first_window
                     } else {
-                        let mut settings = iced::window::Settings {
-                            min_size: Some(iced::Size::new(640.0, 400.0)),
-                            maximized: saved_window.maximized,
-                            fullscreen: saved_window.fullscreen,
-                            exit_on_close_request: false,
-                            ..Default::default()
-                        };
-                        if let Some([x, y, width, height]) = saved_window.bounds {
-                            settings.size = iced::Size::new(width.max(640.0), height.max(400.0));
-                            settings.position =
-                                iced::window::Position::Specific(iced::Point::new(x, y));
-                        }
-                        let (id, open) = self.create_editor(true, Some(settings));
+                        let (id, open) = self.open_placed_editor(true, placement);
                         tasks.push(open);
                         id
                     };
-                    if let Some(window) = self.editor_windows.get_mut(&id) {
-                        window.bounds = saved_window.bounds;
-                        window.fullscreen = saved_window.fullscreen;
-                        self.maximized_windows
-                            .insert(window.native, saved_window.maximized);
-                    }
                     let group: Vec<_> = saved_window
                         .document_indices
                         .iter()
@@ -363,29 +329,29 @@ impl App {
                 .iter()
                 .map(|id| {
                     let window = self.workspace.window(*id).unwrap();
-                    let native = self.editor_windows.get(id);
-                    SessionWindow {
-                        document_indices: window
-                            .tabs
-                            .iter()
-                            .map(|id| document_indices[id])
-                            .collect(),
-                        active_index: window
+                    SessionWindow::new(
+                        window.tabs.iter().map(|id| document_indices[id]).collect(),
+                        window
                             .active_document_id
                             .and_then(|id| window.tabs.iter().position(|tab| *tab == id))
                             .unwrap_or(0),
-                        bounds: native.and_then(|window| window.bounds),
-                        maximized: native.is_some_and(|window| {
-                            self.maximized_windows
-                                .get(&window.native)
-                                .copied()
-                                .unwrap_or(false)
-                        }),
-                        fullscreen: native.is_some_and(|window| window.fullscreen),
-                    }
+                        self.editor_placement(*id),
+                    )
                 })
                 .collect()
         });
+        if session.windows.is_empty() {
+            // During exit the native window is still available for a final
+            // placement read. A running daemon may already have closed it.
+            session.last_window = self
+                .last_active_editor
+                .map(|id| self.editor_placement(id))
+                .or_else(|| {
+                    self.session
+                        .last_closed_window
+                        .map(|(_, placement)| placement)
+                });
+        }
         session.focused_window = self
             .last_active_editor
             .and_then(|id| window_ids.iter().position(|window| *window == id))

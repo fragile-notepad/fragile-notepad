@@ -47,7 +47,6 @@ impl App {
             }
             return Task::batch([
                 self.refresh_window_state(window_id),
-                self.capture_window_geometry(window_id),
                 self.check_disk_files(),
             ]);
         }
@@ -67,10 +66,7 @@ impl App {
             return Task::none();
         }
         if matches!(event, Event::Window(window::Event::Resized(_))) {
-            return Task::batch([
-                self.refresh_window_state(window_id),
-                self.capture_window_geometry(window_id),
-            ]);
+            return self.refresh_window_state(window_id);
         }
 
         if self.main_window_id == Some(window_id)

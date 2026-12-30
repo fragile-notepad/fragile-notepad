@@ -1,10 +1,11 @@
 //! A tab gesture is a reversible layout transaction; Document objects never move.
 use crate::app::App;
-use crate::core::session::SessionWindow;
+use crate::core::session::{SessionWindow, WindowPlacement};
 use crate::core::{DocumentId, EditorWindowId};
 use crate::message::Message;
 use iced::window::tab_drag::{self, Capability, Event, SessionId};
 use iced::{Point, Task, Vector, keyboard, window};
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub(in crate::app) struct TabDragSession {
@@ -14,7 +15,8 @@ pub(in crate::app) struct TabDragSession {
     attached: EditorWindowId,
     selected: Vec<DocumentId>,
     layout: Vec<(EditorWindowId, crate::core::workspace::EditorWindow)>,
-    placements: Vec<(EditorWindowId, Option<[f32; 4]>, bool, bool)>,
+    placements: HashMap<EditorWindowId, WindowPlacement>,
+    source_moved: bool,
     start: Point,
     latest: (window::Id, Point),
     offset: Vector,
@@ -105,18 +107,8 @@ impl App {
         });
         let placements = self
             .editor_windows
-            .iter()
-            .map(|(id, w)| {
-                (
-                    *id,
-                    w.bounds,
-                    self.maximized_windows
-                        .get(&w.native)
-                        .copied()
-                        .unwrap_or(false),
-                    w.fullscreen,
-                )
-            })
+            .keys()
+            .map(|&id| (id, self.editor_placement(id)))
             .collect();
         let id = SessionId(self.next_drag_session);
         self.next_drag_session = self.next_drag_session.wrapping_add(1);
@@ -130,6 +122,7 @@ impl App {
             selected,
             layout,
             placements,
+            source_moved: false,
             start: point,
             latest: (native, point),
             offset: Vector::new(grab_offset + strip_x, point.y),
@@ -310,14 +303,11 @@ impl App {
             let all_source = drag.attached == drag.source
                 && self.workspace.window_tab_ids(drag.source).len() == drag.selected.len();
             let (destination, open) = if all_source {
+                drag.source_moved = true;
                 (drag.source, Task::none())
             } else {
                 let bounds = self.editor_windows.get(&drag.source).and_then(|w| w.bounds);
-                let mut settings = window::Settings {
-                    min_size: Some(iced::Size::new(640.0, 400.0)),
-                    exit_on_close_request: false,
-                    ..window::Settings::default()
-                };
+                let mut settings = super::placement::editor_settings();
                 if let Some([_, _, width, height]) = bounds {
                     settings.size = iced::Size::new(width, height);
                 }
@@ -389,19 +379,14 @@ impl App {
         };
         self.workspace.restore_window_layout(&drag.layout);
         let mut tasks = Vec::new();
-        for (id, bounds, maximized, fullscreen) in &drag.placements {
-            if let Some(window) = self.editor_windows.get(id) {
-                let native = window.native;
-                tasks.push(window::set_mode(native, window::Mode::Windowed));
-                if let Some([x, y, w, h]) = bounds {
-                    tasks.push(window::resize(native, iced::Size::new(*w, *h)));
-                    tasks.push(window::move_to(native, Point::new(*x, *y)));
-                }
-                tasks.push(window::maximize(native, *maximized));
-                if *fullscreen {
-                    tasks.push(window::set_mode(native, window::Mode::Fullscreen));
-                }
-            }
+        // Only the reused source can have moved or been hidden by this drag.
+        if drag.source_moved
+            && let Some(window) = self.editor_windows.get(&drag.source)
+        {
+            let native = window.native;
+            let restore = window::set_mode(native, window::Mode::Windowed)
+                .chain(self.restore_editor_placement(drag.source, drag.placements[&drag.source]));
+            tasks.push(restore);
         }
         let temporary = self
             .workspace
@@ -571,26 +556,20 @@ impl App {
                 .iter()
                 .filter(|(_, w)| !w.tabs.is_empty())
                 .map(|(id, state)| {
-                    let placement = drag
-                        .placements
-                        .iter()
-                        .find(|(window, _, _, _)| window == id);
-                    SessionWindow {
-                        document_indices: state
+                    SessionWindow::new(
+                        state
                             .tabs
                             .iter()
                             .filter_map(|id| {
                                 self.workspace.documents().iter().position(|d| d.id == *id)
                             })
                             .collect(),
-                        active_index: state
+                        state
                             .active_document_id
                             .and_then(|id| state.tabs.iter().position(|tab| *tab == id))
                             .unwrap_or(0),
-                        bounds: placement.and_then(|(_, bounds, _, _)| *bounds),
-                        maximized: placement.is_some_and(|(_, _, value, _)| *value),
-                        fullscreen: placement.is_some_and(|(_, _, _, value)| *value),
-                    }
+                        drag.placements.get(id).copied().unwrap_or_default(),
+                    )
                 })
                 .collect(),
         )

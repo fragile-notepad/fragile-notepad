@@ -4,11 +4,29 @@ use crate::core::time::Instant;
 use crate::core::window::{
     Direction, Event, Icon, Id, Level, Mode, Screenshot, Settings, UserAttention,
 };
-use crate::core::{Point, Size, Window};
+use crate::core::{Point, Rectangle, Size, Window};
 use crate::futures::Subscription;
 use crate::futures::event;
 use crate::futures::futures::channel::oneshot;
 use crate::task::{self, Task};
+
+/// The state and logical geometry to restore when reopening a window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Placement {
+    /// The window is minimized and the platform cannot report its previous state.
+    Minimized,
+    /// The window should reopen maximized, with its normal bounds if available.
+    Maximized(Option<Rectangle>),
+    /// The window is fullscreen.
+    Fullscreen,
+    /// The window has a normal size and an optional desktop position.
+    Windowed {
+        /// Outer position, unavailable on platforms such as Wayland.
+        position: Option<Point>,
+        /// Inner size in logical pixels.
+        size: Size,
+    },
+}
 
 /// An operation to be performed on some window.
 pub enum Action {
@@ -72,6 +90,9 @@ pub enum Action {
 
     /// Get the current logical coordinates of the window.
     GetPosition(Id, oneshot::Sender<Option<Point>>),
+
+    /// Read window state and geometry together on the event loop.
+    GetPlacement(Id, oneshot::Sender<Placement>),
 
     /// Get the current scale factor (DPI) of the window.
     GetScaleFactor(Id, oneshot::Sender<f32>),
@@ -378,6 +399,11 @@ pub fn minimize<T>(id: Id, minimized: bool) -> Task<T> {
 /// Gets the position in logical coordinates of the window with the given [`Id`].
 pub fn position(id: Id) -> Task<Option<Point>> {
     task::oneshot(move |channel| crate::Action::Window(Action::GetPosition(id, channel)))
+}
+
+/// Reads the window state and normal bounds in a single event loop action.
+pub fn placement(id: Id) -> Task<Placement> {
+    task::oneshot(move |channel| crate::Action::Window(Action::GetPlacement(id, channel)))
 }
 
 /// Gets the scale factor of the window with the given [`Id`].

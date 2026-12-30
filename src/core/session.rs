@@ -18,6 +18,9 @@ pub struct Session {
     /// Index into `windows`.
     #[serde(default)]
     pub focused_window: Option<usize>,
+    /// Placement for the next blank editor when the last tab was closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_window: Option<WindowPlacement>,
 }
 
 impl Default for Session {
@@ -28,7 +31,31 @@ impl Default for Session {
             active_index: 0,
             windows: Vec::new(),
             focused_window: None,
+            last_window: None,
         }
+    }
+}
+
+/// The normal window rectangle and the mode to apply after restoring it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowPlacement {
+    /// Logical x, y, width, and height.
+    pub bounds: Option<[f32; 4]>,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+impl WindowPlacement {
+    fn validate(self) -> Result<(), String> {
+        if let Some([x, y, width, height]) = self.bounds
+            && (![x, y, width, height].iter().all(|value| value.is_finite())
+                || width <= 0.0
+                || height <= 0.0)
+        {
+            return Err("Invalid session window placement".into());
+        }
+        Ok(())
     }
 }
 
@@ -42,6 +69,30 @@ pub struct SessionWindow {
     pub bounds: Option<[f32; 4]>,
     pub maximized: bool,
     pub fullscreen: bool,
+}
+
+impl SessionWindow {
+    pub(crate) fn placement(&self) -> WindowPlacement {
+        WindowPlacement {
+            bounds: self.bounds,
+            maximized: self.maximized,
+            fullscreen: self.fullscreen,
+        }
+    }
+
+    pub(crate) fn new(
+        document_indices: Vec<usize>,
+        active_index: usize,
+        placement: WindowPlacement,
+    ) -> Self {
+        Self {
+            document_indices,
+            active_index,
+            bounds: placement.bounds,
+            maximized: placement.maximized,
+            fullscreen: placement.fullscreen,
+        }
+    }
 }
 
 /// Selection columns are UTF-8 byte offsets within zero-based logical lines.
@@ -170,6 +221,9 @@ impl Session {
             return Err("Invalid active session document".into());
         }
         if self.version == 2 {
+            if let Some(placement) = self.last_window {
+                placement.validate()?;
+            }
             if self.windows.len() > 1_000 {
                 return Err("Session has too many windows".into());
             }
@@ -186,13 +240,7 @@ impl Session {
                 {
                     return Err("Invalid active window document".into());
                 }
-                if let Some([x, y, width, height]) = window.bounds
-                    && (![x, y, width, height].iter().all(|value| value.is_finite())
-                        || width <= 0.0
-                        || height <= 0.0)
-                {
-                    return Err("Invalid session window placement".into());
-                }
+                window.placement().validate()?;
                 for &index in &window.document_indices {
                     let Some(seen) = assigned.get_mut(index) else {
                         return Err("Window references an invalid session document".into());

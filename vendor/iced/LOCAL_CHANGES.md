@@ -48,6 +48,11 @@ These patches adapt Iced to Fragile Notepad's
 
 ## Application patches
 
+- Read window state and normal bounds together with `window::placement`.
+  For borderless windows on Windows, use `GetWindowPlacement` to recover
+  the normal rectangle even after a move followed immediately by minimization.
+  Skip `ensure_visible` for minimized, maximized, and fullscreen windows so
+  moving a native frame cannot undo maximization.
 - Preserve Linux Fontconfig choices and use installed fonts for missing families.
 - Add runtime FPS/VSync controls, fixed redraw pacing, and two frames in flight.
 - Add optional tooltip fades with a small vertical movement. Keep the tooltip

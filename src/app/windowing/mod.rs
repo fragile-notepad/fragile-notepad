@@ -3,6 +3,7 @@
 pub(super) mod editors;
 pub(super) mod managed;
 pub(super) mod operations;
+pub(super) mod placement;
 pub(super) mod platform_activation;
 #[cfg(test)]
 mod session_tests;

@@ -1,4 +1,6 @@
 mod first_frame;
+#[cfg(windows)]
+mod placement;
 mod state;
 
 use state::State;
@@ -355,6 +357,33 @@ where
                 x: position.x,
                 y: position.y,
             })
+    }
+
+    pub fn placement(&self) -> crate::runtime::window::Placement {
+        use crate::runtime::window::Placement;
+
+        if self.raw.fullscreen().is_some() {
+            return Placement::Fullscreen;
+        }
+        let minimized = self.raw.is_minimized() == Some(true);
+        let scale = f64::from(self.state.scale_factor());
+        if minimized || self.raw.is_maximized() {
+            #[cfg(windows)]
+            if let Some(placement) = placement::normal_bounds(&self.raw, scale, minimized) {
+                return placement;
+            }
+            return if minimized {
+                Placement::Minimized
+            } else {
+                Placement::Maximized(None)
+            };
+        }
+
+        let size = self.raw.inner_size().to_logical::<f32>(scale);
+        Placement::Windowed {
+            position: self.position(),
+            size: Size::new(size.width, size.height),
+        }
     }
 
     pub fn request_redraw(&mut self, redraw_request: RedrawRequest) {

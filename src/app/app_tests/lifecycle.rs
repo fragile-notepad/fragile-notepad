@@ -3,6 +3,7 @@ use futures::{FutureExt, StreamExt};
 use iced::backend;
 use iced::event::{Event, Status};
 use iced::mouse;
+use iced::window::Placement;
 
 #[test]
 fn finder_opens_after_last_window_closes() {
@@ -91,10 +92,16 @@ fn caption_state_follows_native_focus_and_rejects_closed_window_results() {
         main,
     ));
     assert_eq!(app.focused_window_id, Some(settings));
-    let _ = app.update(Message::WindowMaximized(settings, true));
+    let _ = app.update(Message::WindowPlacementCaptured(
+        settings,
+        Placement::Maximized(None),
+    ));
     assert_eq!(app.maximized_windows.get(&settings), Some(&true));
     let _ = app.update(Message::WindowClosed(settings));
-    let _ = app.update(Message::WindowMaximized(settings, true));
+    let _ = app.update(Message::WindowPlacementCaptured(
+        settings,
+        Placement::Maximized(None),
+    ));
     assert!(!app.maximized_windows.contains_key(&settings));
     assert_eq!(app.focused_window_id, None);
 }
@@ -131,7 +138,10 @@ fn caption_preview_toggle_does_not_modify_settings_or_recovery() {
     let settings = app.settings.clone();
     let style = app.title_bar_style;
     app.session.set_enabled(true);
-    let _ = app.update(Message::WindowMaximized(app.main_window_id.unwrap(), true));
+    let _ = app.update(Message::WindowPlacementCaptured(
+        app.main_window_id.unwrap(),
+        Placement::Maximized(None),
+    ));
     let recovery = app.snapshot_session();
     let was_dirty = app.session.is_dirty();
     let _ = app.update(Message::ToggleTitleBarStyle);
@@ -630,24 +640,25 @@ fn session_shutdown_captures_each_editors_latest_native_bounds_before_saving() {
     let task = app.persist_before_exit();
     assert!(app.lifecycle.is_exiting());
     let mut actions = iced_runtime::task::into_stream(task).unwrap();
-    let mut sizes = Vec::new();
-    while sizes.len() < expected.len() {
+    let mut replies = Vec::new();
+    while replies.len() < expected.len() {
         match futures::executor::block_on(actions.next()).unwrap() {
-            iced_runtime::Action::Window(Action::GetPosition(id, reply)) => {
-                let bounds = bounds_for(id);
-                reply
-                    .send(Some(iced::Point::new(bounds[0], bounds[1])))
-                    .unwrap();
+            iced_runtime::Action::Window(Action::GetPlacement(id, reply)) => {
+                replies.push((id, reply))
             }
-            iced_runtime::Action::Window(Action::GetSize(id, reply)) => sizes.push((id, reply)),
             other => panic!("expected a native geometry query, got {other:?}"),
         }
     }
     assert!(actions.next().now_or_never().is_none());
-    while let Some((id, reply)) = sizes.pop() {
-        let bounds = bounds_for(id);
-        reply.send(iced::Size::new(bounds[2], bounds[3])).unwrap();
-        if !sizes.is_empty() {
+    while let Some((id, reply)) = replies.pop() {
+        let [x, y, width, height] = bounds_for(id);
+        reply
+            .send(Placement::Windowed {
+                position: Some(iced::Point::new(x, y)),
+                size: iced::Size::new(width, height),
+            })
+            .unwrap();
+        if !replies.is_empty() {
             assert!(actions.next().now_or_never().is_none());
         }
     }

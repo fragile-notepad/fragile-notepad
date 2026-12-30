@@ -12,12 +12,9 @@ use std::collections::HashMap;
 
 impl App {
     pub(super) fn bootstrap(options: crate::startup::StartupOptions) -> (Self, Task<Message>) {
-        let (main_window_id, open) =
-            window::open(windowing::operations::custom_chrome(window::Settings {
-                min_size: Some(iced::Size::new(640.0, 400.0)),
-                exit_on_close_request: false,
-                ..window::Settings::default()
-            }));
+        let (main_window_id, open) = window::open(windowing::operations::custom_chrome(
+            windowing::placement::editor_settings(),
+        ));
 
         let workspace = Workspace::new();
         let editor_id = workspace.current_window_id();

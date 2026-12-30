@@ -122,8 +122,7 @@ impl App {
         // Read native placement before taking the final session snapshot.
         Task::batch(self.editor_windows.values().map(|editor| {
             let id = editor.native;
-            window::position(id)
-                .then(move |position| window::size(id).map(move |size| (id, position, size)))
+            window::placement(id).map(move |placement| (id, placement))
         }))
         .collect()
         .map(Message::ShutdownWindowsCaptured)
@@ -131,12 +130,10 @@ impl App {
 
     pub(super) fn shutdown_windows_captured(
         &mut self,
-        windows: Vec<(window::Id, Option<iced::Point>, iced::Size)>,
+        windows: Vec<(window::Id, window::Placement)>,
     ) -> Task<Message> {
-        for (id, position, size) in windows {
-            let _ = self.update_window(crate::message::WindowMessage::WindowGeometry(
-                id, position, size,
-            ));
+        for (id, placement) in windows {
+            self.record_window_placement(id, placement);
         }
         let settings = (!self.settings_persistence.read_failed())
             .then(|| settings_store::save_settings(self.settings.clone()));
@@ -172,6 +169,11 @@ impl App {
                 // Preserve event order, including streamed chunks before their
                 // completion and timers before subsequent save acknowledgments.
                 let deferred = self.lifecycle.resume();
+                // Closing the last tab keeps its native window for the final
+                // placement read. Give it a blank tab if the save fails.
+                if self.main_window_id.is_some() && self.workspace.documents().is_empty() {
+                    self.workspace.create_untitled();
+                }
                 let tasks = deferred
                     .into_iter()
                     .map(|message| self.update(message))
@@ -239,12 +241,11 @@ impl App {
             Task::none()
         };
         let window_task = Task::batch([
-            self.register_opened_window(id),
             startup_task,
             probe_task,
             visible,
             editor_focus,
-            self.capture_window_geometry(id),
+            self.refresh_window_state(id),
         ]);
 
         if self.main_window_id == Some(id) && self.lifecycle.pending_startup_gpu_boost {

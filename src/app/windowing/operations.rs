@@ -45,7 +45,7 @@ impl App {
             WindowMessage::Quit => self.exit_request(),
             WindowMessage::MoveTabsToNewWindow => self.move_selected_to_new_window(),
             WindowMessage::MoveTabsToWindow(id) => self.move_selected_to_window(id),
-            WindowMessage::WindowPlacementChanged(id) => self.capture_window_geometry(id),
+            WindowMessage::WindowPlacementChanged(id) => self.refresh_window_state(id),
             WindowMessage::WindowOpenFailed(id, error) => {
                 if self.settings_window.is_some_and(|window| window.is(id)) {
                     self.settings_window = None;
@@ -60,38 +60,14 @@ impl App {
                 }
                 self.editor_open_failed(id, error)
             }
-            WindowMessage::WindowGeometry(id, point, size) => {
-                let mut changed = false;
-                if let Some(editor) = self.editor_id(id)
-                    && let Some(state) = self.editor_windows.get_mut(&editor)
-                    && !self.maximized_windows.get(&id).copied().unwrap_or(false)
-                    && !state.fullscreen
-                {
-                    let bounds = Some([
-                        point.map_or(0.0, |p| p.x),
-                        point.map_or(0.0, |p| p.y),
-                        size.width,
-                        size.height,
-                    ]);
-                    changed = state.bounds != bounds;
-                    state.bounds = bounds;
-                }
-                if changed {
+            WindowMessage::WindowPlacementCaptured(id, placement) => {
+                if self.record_window_placement(id, placement) {
                     self.request_session_save()
                 } else {
                     Task::none()
                 }
             }
             WindowMessage::WindowOpened(id) => self.window_opened(id),
-            WindowMessage::WindowMaximized(id, maximized) => {
-                if self.owns_window(id)
-                    && self.maximized_windows.insert(id, maximized) != Some(maximized)
-                    && self.editor_id(id).is_some()
-                {
-                    return self.request_session_save();
-                }
-                Task::none()
-            }
             WindowMessage::WindowChrome(id, action) => {
                 use crate::ui::title_bar::Action;
                 if !self.owns_window(id) {
@@ -159,27 +135,12 @@ impl App {
         }
     }
 
-    pub(crate) fn register_opened_window(&mut self, id: window::Id) -> Task<Message> {
-        if self.owns_window(id) {
-            self.maximized_windows.entry(id).or_insert(false);
-        }
-        Task::none()
-    }
-
     pub(in crate::app) fn owns_window(&self, id: window::Id) -> bool {
         self.editor_id(id).is_some()
             || self.settings_window.is_some_and(|window| window.is(id))
             || self
                 .advanced_search_window
                 .is_some_and(|window| window.is(id))
-    }
-
-    pub(crate) fn refresh_window_state(&self, id: window::Id) -> Task<Message> {
-        if self.owns_window(id) {
-            window::is_maximized(id).map(move |maximized| Message::WindowMaximized(id, maximized))
-        } else {
-            Task::none()
-        }
     }
 
     pub(crate) fn show_main_window(&mut self, request: ActivationRequest) -> Task<Message> {

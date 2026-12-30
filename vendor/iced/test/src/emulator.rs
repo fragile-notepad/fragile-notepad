@@ -221,6 +221,12 @@ impl<P: Program + 'static> Emulator<P> {
                         window::Action::GetPosition(id, sender) if id == self.window => {
                             let _ = sender.send(Some(Point::ORIGIN));
                         }
+                        window::Action::GetPlacement(id, sender) if id == self.window => {
+                            let _ = sender.send(window::Placement::Windowed {
+                                position: Some(Point::ORIGIN),
+                                size: self.size,
+                            });
+                        }
                         window::Action::GetScaleFactor(id, sender) if id == self.window => {
                             let _ = sender.send(1.0);
                         }

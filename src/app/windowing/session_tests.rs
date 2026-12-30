@@ -3,6 +3,8 @@ use crate::app::App;
 use crate::core::{DocumentLoadState, Session, SessionDocument, SessionWindow};
 use crate::message::Message;
 use crate::startup::StartupOptions;
+use iced::window::Placement;
+use iced::{Point, Size};
 
 fn recovery(text: &str) -> SessionDocument {
     SessionDocument {
@@ -18,6 +20,92 @@ fn restore(session: Session) -> App {
     let _ = app.update(Message::SessionLoaded(Ok(Some(session))));
     let _ = app.update(Message::StartupReady);
     app
+}
+
+#[test]
+fn minimizing_preserves_the_normal_bounds_and_maximized_state_through_shutdown() {
+    let mut app = restore(Session::default());
+    let id = app.main_window_id.unwrap();
+    let normal = Placement::Windowed {
+        position: Some(Point::new(-900.0, 80.0)),
+        size: Size::new(860.0, 600.0),
+    };
+    let _ = app.update(Message::WindowPlacementCaptured(id, normal));
+    let _ = app.update(Message::WindowPlacementCaptured(
+        id,
+        Placement::Maximized(None),
+    ));
+    let _ = app.update(Message::WindowPlacementCaptured(id, Placement::Minimized));
+    let saved = app.snapshot_session();
+    assert_eq!(saved.windows[0].bounds, Some([-900.0, 80.0, 860.0, 600.0]));
+    assert!(saved.windows[0].maximized);
+
+    let _ = app.persist_before_exit();
+    let _ = app.update(Message::ShutdownWindowsCaptured(vec![(
+        id,
+        Placement::Minimized,
+    )]));
+    assert_eq!(app.snapshot_session(), saved);
+}
+
+#[test]
+fn closing_the_last_tab_restores_a_blank_editor_at_the_final_native_placement() {
+    let mut app = restore(Session::default());
+    let id = app.main_window_id.unwrap();
+    let _ = app.update(Message::CloseFile);
+    assert!(app.lifecycle.is_exiting());
+    let bounds = iced::Rectangle::new(Point::new(230.0, 140.0), Size::new(900.0, 600.0));
+    let _ = app.update(Message::ShutdownWindowsCaptured(vec![(
+        id,
+        Placement::Maximized(Some(bounds)),
+    )]));
+    let saved = app.snapshot_session();
+    assert!(saved.validate().is_ok());
+    assert!(saved.documents.is_empty() && saved.windows.is_empty());
+    let restarted = restore(serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap());
+    assert_eq!(restarted.workspace.active_document().unwrap().text(), "");
+    let reopened = restarted.snapshot_session();
+    assert_eq!(
+        reopened.windows[0].bounds,
+        Some([230.0, 140.0, 900.0, 600.0])
+    );
+    assert!(reopened.windows[0].maximized);
+    assert!(reopened.last_window.is_none());
+}
+
+#[test]
+fn failed_exit_after_the_last_tab_leaves_an_editable_window() {
+    let mut app = restore(Session::default());
+    let id = app.main_window_id;
+    let _ = app.update(Message::CloseFile);
+    let _ = app.update(Message::ShutdownPersisted(Err("disk unavailable".into())));
+    assert!(!app.lifecycle.is_exiting());
+    assert_eq!(app.main_window_id, id);
+    assert!(app.workspace.active_document().is_some());
+    assert!(app.file_status.unwrap().contains("disk unavailable"));
+}
+
+#[test]
+fn daemon_uses_the_final_move_only_for_the_next_editor() {
+    let mut app = restore(Session::default());
+    app.settings.exit_on_last_window_close = false;
+    let id = app.main_window_id.unwrap();
+    let _ = app.update(Message::CloseWindow);
+    let _ = app.update(Message::WindowPlacementCaptured(
+        id,
+        Placement::Windowed {
+            position: Some(Point::new(120.0, 80.0)),
+            size: Size::new(980.0, 600.0),
+        },
+    ));
+    let _ = app.update(Message::NewWindow);
+    let _ = app.update(Message::WindowPlacementCaptured(
+        id,
+        Placement::Maximized(None),
+    ));
+    let saved = app.snapshot_session();
+    assert_eq!(saved.windows[0].bounds, Some([120.0, 80.0, 980.0, 600.0]));
+    assert!(!saved.windows[0].maximized);
 }
 
 #[test]

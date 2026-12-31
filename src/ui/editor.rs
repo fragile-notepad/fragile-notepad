@@ -20,6 +20,14 @@ pub fn metrics(zoom: f32) -> EditorMetrics {
 }
 
 pub fn view<'a>(document: &'a Document, settings: &'a EditorSettings) -> Element<'a, Message> {
+    view_with_context_menu(document, settings, true)
+}
+
+pub(super) fn view_with_context_menu<'a>(
+    document: &'a Document,
+    settings: &'a EditorSettings,
+    menu_enabled: bool,
+) -> Element<'a, Message> {
     let document_id = document.id;
     let metrics = metrics(settings.zoom).with_line_count(document.buffer.line_count());
     let editor = AdvancedEditor::new(
@@ -52,7 +60,7 @@ pub fn view<'a>(document: &'a Document, settings: &'a EditorSettings) -> Element
     .shortcuts(&settings.shortcuts)
     .into();
 
-    super::editor_context_menu::wrap(editor, document, settings, metrics)
+    super::editor_context_menu::wrap(editor, document, settings, metrics, menu_enabled)
 }
 
 pub fn empty<'a>() -> Element<'a, Message> {

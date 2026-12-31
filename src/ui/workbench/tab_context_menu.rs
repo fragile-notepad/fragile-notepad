@@ -16,7 +16,7 @@ pub(super) fn wrap<'a>(
     editor_window: EditorWindowId,
     settings: &'a EditorSettings,
     windows: Vec<(window::Id, String)>,
-    dragging: bool,
+    enabled: bool,
 ) -> Element<'a, Message> {
     Element::new(TabContextMenu {
         content,
@@ -24,7 +24,7 @@ pub(super) fn wrap<'a>(
         editor_window,
         settings,
         windows,
-        dragging,
+        enabled,
     })
 }
 
@@ -34,7 +34,7 @@ struct TabContextMenu<'a> {
     editor_window: EditorWindowId,
     settings: &'a EditorSettings,
     windows: Vec<(window::Id, String)>,
-    dragging: bool,
+    enabled: bool,
 }
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ impl Widget<Message, Theme, Renderer> for TabContextMenu<'_> {
 
     fn diff(&mut self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        if self.dragging
+        if !self.enabled
             || state
                 .target
                 .is_some_and(|id| self.workspace.owner_of(id) != Some(self.editor_window))
@@ -114,7 +114,7 @@ impl Widget<Message, Theme, Renderer> for TabContextMenu<'_> {
         if shell.is_event_captured() {
             return;
         }
-        if !self.dragging
+        if self.enabled
             && matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))

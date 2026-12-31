@@ -110,8 +110,9 @@ impl App {
 
         self.go_to_line_prompt = None;
         self.dismiss_selectors();
+        self.menu.close();
         self.close_prompt.show(document_id);
-        Task::none()
+        self.unfocus_for_close_prompt()
     }
 
     pub(super) fn resolve_close(

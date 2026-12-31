@@ -31,22 +31,16 @@ fn finder_opens_after_last_window_closes() {
     assert_eq!(opened, paths);
 }
 
-fn assert_cancel_restores_focus_without_exit(task: iced::Task<Message>, native: iced::window::Id) {
-    let mut actions =
-        iced_runtime::task::into_stream(task).expect("cancellation restores editor focus");
-    let mut restored_focus = false;
+fn assert_only_focus_change(task: iced::Task<Message>, native: iced::window::Id) {
+    assert_eq!(task.units(), 1);
+    let mut actions = iced_runtime::task::into_stream(task).expect("expected a focus change");
     // Widget operations wait for the runtime to apply them before their task
     // stream completes. Inspect emitted actions without waiting for that reply.
-    while let Some(Some(action)) = actions.next().now_or_never() {
-        match action {
-            iced_runtime::Action::WindowWidget(window, _) => {
-                assert_eq!(window, native);
-                restored_focus = true;
-            }
-            other => panic!("cancellation must only restore this window's focus, got {other:?}"),
-        }
+    match actions.next().now_or_never() {
+        Some(Some(iced_runtime::Action::WindowWidget(window, _))) => assert_eq!(window, native),
+        other => panic!("expected a widget operation for this window, got {other:?}"),
     }
-    assert!(restored_focus, "focus restoration must reach the runtime");
+    assert!(!matches!(actions.next().now_or_never(), Some(Some(_))));
 }
 
 #[test]
@@ -706,7 +700,8 @@ fn close_dirty_prompts() {
 
     let task = app.update(Message::WindowCloseRequested(main_window));
 
-    assert_eq!(task.units(), 0);
+    assert_only_focus_change(task, main_window);
+    assert!(!app.lifecycle.is_exiting());
     assert_eq!(app.close_prompt.document(), Some(document_id));
     assert_eq!(app.files.close_goal(), crate::app::CloseGoal::ExitApp);
     assert!(app.workspace.document(document_id).is_some());
@@ -731,7 +726,7 @@ fn cancel_exit_keeps_app_open() {
         DirtyCloseDecision::Cancel,
     ));
 
-    assert_cancel_restores_focus_without_exit(task, main_window);
+    assert_only_focus_change(task, main_window);
     assert!(!app.lifecycle.is_exiting());
     assert_eq!(app.files.close_goal(), CloseGoal::KeepOpen);
     assert!(app.workspace.document(document_id).is_some());
@@ -765,7 +760,7 @@ fn save_cancel_keeps_app_open() {
         Err(crate::services::types::FileError::DialogClosed),
     ));
 
-    assert_cancel_restores_focus_without_exit(task, main_window);
+    assert_only_focus_change(task, main_window);
     assert!(!app.lifecycle.is_exiting());
     assert!(app.files.pending_save().is_none());
     assert_eq!(app.files.pending_close_after_save(), None);

@@ -1,4 +1,4 @@
-//! Focus restoration after a document close prompt leaves the widget tree.
+//! Keyboard focus while a document close prompt opens and closes.
 
 use super::App;
 use crate::message::Message;
@@ -6,10 +6,11 @@ use iced::Task;
 use iced::advanced::widget::{self, operation};
 
 impl App {
+    pub(super) fn unfocus_for_close_prompt(&self) -> Task<Message> {
+        self.change_editor_focus(operation::focusable::unfocus())
+    }
+
     pub(super) fn focus_editor_after_close_prompt(&self) -> Task<Message> {
-        // Removing the modal remounts the editor tree. Inspect focus when the
-        // operation runs, so input focused during an async save keeps ownership.
-        // An already visible inline Find must not prevent editor restoration.
         if self.lifecycle.is_exiting()
             || self.close_prompt.document().is_some()
             || self.go_to_line_prompt.is_some()
@@ -20,8 +21,17 @@ impl App {
         {
             return Task::none();
         }
+        // Check focus when the operation runs so a field focused during a save keeps it.
+        self.change_editor_focus(RestoreEditorFocus::default())
+    }
+
+    fn change_editor_focus(
+        &self,
+        operation: impl widget::Operation<Message> + 'static,
+    ) -> Task<Message> {
+        // A bulk close can prompt in a different window from the command's origin.
         self.main_window_id
-            .map(|id| widget::operate(RestoreEditorFocus::default()).scope_window(id))
+            .map(|id| widget::operate(operation).scope_window(id))
             .unwrap_or_else(Task::none)
     }
 }

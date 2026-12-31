@@ -122,6 +122,7 @@ pub fn view_for_window(
         dragged_tab,
         hovered_drop_tab,
         None,
+        true,
     )
 }
 
@@ -131,6 +132,7 @@ pub(crate) fn view_with_drag(
     dragged_tab: Option<DocumentId>,
     hovered_drop_tab: Option<DocumentId>,
     drag_position: Option<DragPosition>,
+    interactive: bool,
 ) -> Element<'_, Message> {
     let window = workspace.window(editor_window);
     let dragging_here = dragged_tab.is_some_and(|id| workspace.owner_of(id) == Some(editor_window));
@@ -161,15 +163,16 @@ pub(crate) fn view_with_drag(
         drag_position,
     );
 
-    container(scroll_strip::view_tracked(
-        tabs,
-        dragged_tab.is_some(),
-        drag_position,
-    ))
-    .height(TAB_HEIGHT + 1.0)
-    .width(Fill)
-    .style(styles::tab_strip)
-    .into()
+    let strip = if interactive {
+        scroll_strip::view_tracked(tabs, dragged_tab.is_some(), drag_position)
+    } else {
+        scroll_strip::view(tabs)
+    };
+    container(strip)
+        .height(TAB_HEIGHT + 1.0)
+        .width(Fill)
+        .style(styles::tab_strip)
+        .into()
 }
 
 /// Measure tab geometry without exposing the scrolling widget's state.

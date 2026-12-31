@@ -16,12 +16,14 @@ pub(super) fn wrap<'a>(
     document: &'a Document,
     settings: &'a EditorSettings,
     metrics: EditorMetrics,
+    enabled: bool,
 ) -> Element<'a, Message> {
     Element::new(EditorContextMenu {
         editor,
         document,
         settings,
         metrics,
+        enabled,
     })
 }
 
@@ -30,6 +32,7 @@ struct EditorContextMenu<'a> {
     document: &'a Document,
     settings: &'a EditorSettings,
     metrics: EditorMetrics,
+    enabled: bool,
 }
 
 #[derive(Default)]
@@ -49,7 +52,7 @@ impl Widget<Message, Theme, Renderer> for EditorContextMenu<'_> {
 
     fn diff(&mut self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        if state.document != Some(self.document.id) {
+        if !self.enabled || state.document != Some(self.document.id) {
             state.popup.close();
             state.document = Some(self.document.id);
         }
@@ -120,18 +123,20 @@ impl Widget<Message, Theme, Renderer> for EditorContextMenu<'_> {
             return;
         }
         let bounds = layout.bounds();
-        let pointer_open = matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
-        ) && cursor.position_in(bounds).is_some_and(|point| {
-            point.x >= self.metrics.text_origin_x(&self.document.decorations)
-                && point.x < bounds.width - 14.0
-        });
+        let pointer_open = self.enabled
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
+            )
+            && cursor.position_in(bounds).is_some_and(|point| {
+                point.x >= self.metrics.text_origin_x(&self.document.decorations)
+                    && point.x < bounds.width - 14.0
+            });
         let focused = tree.children[0]
             .state
             .downcast_ref::<AdvancedEditorState<<Renderer as text::Renderer>::Paragraph>>()
             .is_focused();
-        let keyboard_open = focused && is_context_menu_key(event);
+        let keyboard_open = self.enabled && focused && is_context_menu_key(event);
         if keyboard_open {
             let editor_state = tree.children[0]
                 .state

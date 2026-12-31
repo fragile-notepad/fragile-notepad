@@ -310,19 +310,30 @@ impl Widget<Message, Theme, Renderer> for Motion<'_> {
             }
         }
 
-        // Hidden disclosures do not forward events. Closing fades still pass
-        // redraws to the child so its own paint can settle while input is off.
         if self.reveal.is_some_and(|(expanded, _)| !expanded) {
             return;
         }
-        if !self.interactive && !matches!(event, Event::Window(window::Event::RedrawRequested(_))) {
+        // A covered workbench stays mounted. Keep window focus and modifiers
+        // current even if the user releases a key while a menu is open.
+        if !self.interactive
+            && !matches!(
+                event,
+                Event::Window(
+                    window::Event::RedrawRequested(_)
+                        | window::Event::Focused
+                        | window::Event::Unfocused
+                ) | Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_))
+            )
+        {
             return;
         }
 
         let clipped_viewport = self
             .reveal
             .map(|_| layout.bounds().intersection(viewport).unwrap_or_default());
-        let cursor = if clipped_viewport.is_some_and(|bounds| !cursor.is_over(bounds)) {
+        let cursor = if !self.interactive
+            || clipped_viewport.is_some_and(|bounds| !cursor.is_over(bounds))
+        {
             mouse::Cursor::Unavailable
         } else {
             cursor
@@ -342,6 +353,10 @@ impl Widget<Message, Theme, Renderer> for Motion<'_> {
             &mut child_shell,
             clipped_viewport.as_ref().unwrap_or(viewport),
         );
+        if !self.interactive {
+            // A focused field behind a menu must not request IME on redraw.
+            *child_shell.input_method_mut() = iced::advanced::InputMethod::Disabled;
+        }
         if !matches!(event, Event::Window(window::Event::RedrawRequested(_)))
             || child_shell.is_layout_invalid().is_some()
             || child_shell.are_widgets_invalid()

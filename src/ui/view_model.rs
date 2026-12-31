@@ -22,6 +22,13 @@ pub(crate) struct ChromeAnimationInfo {
     pub selector_interactive: bool,
 }
 
+pub(crate) struct GoToLineView<'a> {
+    pub input: &'a str,
+    pub error: Option<&'a str>,
+    pub progress: f32,
+    pub interactive: bool,
+}
+
 pub(crate) struct WorkbenchView<'a> {
     pub workspace: &'a Workspace,
     pub editor_window: EditorWindowId,
@@ -44,6 +51,7 @@ pub(crate) struct WorkbenchView<'a> {
     pub window_list_entries: Option<Vec<WindowListEntry>>,
     pub window_list_query: &'a str,
     pub tab_list_query: Option<&'a str>,
+    pub go_to_line_prompt: Option<GoToLineView<'a>>,
     pub file_status: Option<&'a str>,
     pub active_outline_state: Option<&'a OutlineState>,
 }

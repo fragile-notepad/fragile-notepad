@@ -5,7 +5,7 @@ mod tab_context_menu;
 #[cfg(test)]
 mod tests;
 
-use iced::widget::{Column, button, container, row, space, stack, text, tooltip};
+use iced::widget::{Column, Row, button, container, row, space, stack, text, tooltip};
 use iced::{Element, Fill, Length};
 
 use crate::core::{DiskState, Document, FindState};
@@ -14,8 +14,8 @@ use crate::ui::icons::hero::{self, HeroIcon, IconTone};
 
 use super::view_model::{ChromeAnimationInfo, WorkbenchView};
 use super::{
-    about_dialog, dirty_close_dialog, editor, find_panel, function_list_panel, motion,
-    raster_cache, status_bar, styles, tab_list_dialog, tabs, toolbar, window_list_dialog,
+    about_dialog, dirty_close_dialog, editor, find_panel, function_list_panel, go_to_line_prompt,
+    motion, raster_cache, status_bar, styles, tab_list_dialog, tabs, toolbar, window_list_dialog,
 };
 
 const FIND_PANEL_COLLAPSED_HEIGHT: f32 = 46.0;
@@ -34,7 +34,7 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
         chrome_animation,
         active_menu,
         active_menu_path,
-        window_menu_state,
+        mut window_menu_state,
         dragged_tab,
         tab_drag_position,
         hovered_drop_tab,
@@ -44,9 +44,69 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
         window_list_entries,
         window_list_query,
         tab_list_query,
+        go_to_line_prompt,
         file_status,
         active_outline_state,
     } = model;
+    let active_document = workspace.active_document_in(editor_window);
+
+    let mut overlays = Vec::new();
+    if let Some(document) = dirty_close_document {
+        overlays.push(dirty_close_dialog::view(
+            document,
+            chrome_animation.dirty_close_progress,
+            chrome_animation.dirty_close_interactive,
+        ));
+    }
+    if let Some(entries) = window_list_entries {
+        overlays.push(window_list_dialog::view_animated(
+            entries,
+            window_list_query,
+            chrome_animation.selector_progress,
+            chrome_animation.selector_interactive,
+        ));
+    } else if let Some(query) = tab_list_query {
+        overlays.push(tab_list_dialog::view_animated(
+            workspace,
+            editor_window,
+            query,
+            chrome_animation.selector_progress,
+            chrome_animation.selector_interactive,
+        ));
+    }
+    if let Some(tab) = about_tab {
+        overlays.push(about_dialog::view(
+            tab,
+            rendering_debug_info,
+            chrome_animation.about_progress,
+            chrome_animation.about_interactive,
+        ));
+    }
+    if let Some(prompt) = go_to_line_prompt {
+        overlays.push(go_to_line_prompt::view(
+            prompt.input,
+            prompt.error,
+            prompt.progress,
+            prompt.interactive,
+        ));
+    }
+    if overlays.is_empty() && !cfg!(target_os = "macos") && active_menu.is_some() {
+        // Only the open menu needs the window list. The tab popup is inactive.
+        overlays.push(
+            container(toolbar::menu_overlay(
+                active_menu,
+                active_menu_path,
+                std::mem::take(&mut window_menu_state),
+                settings,
+                active_document,
+            ))
+            .width(Fill)
+            .height(Fill)
+            .into(),
+        );
+    }
+    let interactive = overlays.is_empty();
+
     // These transitions are driven by App messages, outside child redraw
     // deadlines. Capture settled pixels instead of rebuilding surfaces per frame.
     let retain = [
@@ -76,10 +136,10 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
     // Compare the target too: the first closing frame still has opacity 1,
     // and the first opening frame still has opacity 0.
     .all(|(progress, visible)| progress == if visible { 1.0 } else { 0.0 });
-    let active_document = workspace.active_document_in(editor_window);
     let editor = if let Some(document) = active_document {
         // Wrap outside the context menu, whose child is the AdvancedEditor tree.
-        raster_cache::cached_editor(background::editor(editor::view(document, settings)), retain)
+        let editor = editor::view_with_context_menu(document, settings, interactive);
+        raster_cache::cached_editor(background::editor(editor), retain)
     } else {
         editor::empty()
     };
@@ -102,6 +162,7 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
             dragged_tab,
             hovered_drop_tab,
             tab_drag_position,
+            interactive,
         ),
         disk_notice_slot(active_document),
         find_panel_slot(
@@ -124,36 +185,29 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
             style
         });
 
-    let main_area: Element<'a, Message> = if chrome_animation.function_list_rendered_visible
-        || is_function_list_visible
+    // Keep the editor in the same row when the panel closes. Row::from_vec
+    // also keeps the filter focusable on the first frame at zero width.
+    let mut main_area = vec![editor_surface.into()];
+    if let Some(document) = active_document
+        && (chrome_animation.function_list_rendered_visible || is_function_list_visible)
     {
-        if let Some(document) = active_document {
-            let function_list_width = function_list_panel::FUNCTION_LIST_PANEL_WIDTH
-                * chrome_animation.function_list_progress.clamp(0.0, 1.0);
-
-            row![
-                editor_surface,
-                container(motion::fade(
-                    function_list_panel::view(document, active_outline_state, function_list_query),
-                    chrome_animation.function_list_progress,
-                    styles::editor_background,
-                    is_function_list_visible,
-                ))
-                .width(Length::Fixed(function_list_width))
-                .height(Fill)
-                .clip(true),
-            ]
+        let function_list_width = function_list_panel::FUNCTION_LIST_PANEL_WIDTH
+            * chrome_animation.function_list_progress.clamp(0.0, 1.0);
+        main_area.push(
+            container(motion::fade(
+                function_list_panel::view(document, active_outline_state, function_list_query),
+                chrome_animation.function_list_progress,
+                styles::editor_background,
+                is_function_list_visible,
+            ))
+            .width(Length::Fixed(function_list_width))
             .height(Fill)
-            .width(Fill)
-            .into()
-        } else {
-            editor_surface.into()
-        }
-    } else {
-        editor_surface.into()
-    };
+            .clip(true)
+            .into(),
+        );
+    }
 
-    workbench.push(main_area);
+    workbench.push(Row::from_vec(main_area).height(Fill).width(Fill).into());
     workbench.push(raster_cache::cached(
         status_bar::view(active_document, settings, file_status),
         retain,
@@ -173,83 +227,14 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
         workspace,
         editor_window,
         settings,
-        window_menu_state.editor_windows.clone(),
-        dragged_tab.is_some(),
+        window_menu_state.editor_windows,
+        interactive && dragged_tab.is_none(),
     );
 
-    let with_menu: Element<'a, Message> = if !cfg!(target_os = "macos") && active_menu.is_some() {
-        stack![
-            shell,
-            container(toolbar::menu_overlay(
-                active_menu,
-                active_menu_path,
-                window_menu_state,
-                settings,
-                active_document
-            ))
-            .width(Fill)
-            .height(Fill),
-        ]
-        .into()
-    } else {
-        shell
-    };
-
-    let with_dialogs = if let Some(document) = dirty_close_document {
-        stack![
-            motion::fade(with_menu, 1.0, styles::editor_background, false),
-            dirty_close_dialog::view(
-                document,
-                chrome_animation.dirty_close_progress,
-                chrome_animation.dirty_close_interactive,
-            )
-        ]
-        .into()
-    } else {
-        with_menu
-    };
-
-    let with_window_list = if let Some(entries) = window_list_entries {
-        stack![
-            motion::fade(with_dialogs, 1.0, styles::editor_background, false),
-            window_list_dialog::view_animated(
-                entries,
-                window_list_query,
-                chrome_animation.selector_progress,
-                chrome_animation.selector_interactive,
-            )
-        ]
-        .into()
-    } else if let Some(query) = tab_list_query {
-        stack![
-            motion::fade(with_dialogs, 1.0, styles::editor_background, false),
-            tab_list_dialog::view_animated(
-                workspace,
-                editor_window,
-                query,
-                chrome_animation.selector_progress,
-                chrome_animation.selector_interactive,
-            )
-        ]
-        .into()
-    } else {
-        with_dialogs
-    };
-
-    if let Some(tab) = about_tab {
-        stack![
-            with_window_list,
-            about_dialog::view(
-                tab,
-                rendering_debug_info,
-                chrome_animation.about_progress,
-                chrome_animation.about_interactive,
-            )
-        ]
-        .into()
-    } else {
-        with_window_list
-    }
+    // Keep the same first child even without overlays. Iced stores scroll
+    // offsets and input focus in the widget tree at that position.
+    let base = motion::fade(shell, 1.0, styles::editor_background, interactive);
+    stack![base].extend(overlays).into()
 }
 
 fn disk_notice_slot(document: Option<&Document>) -> Element<'_, Message> {

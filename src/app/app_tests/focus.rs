@@ -5,11 +5,18 @@ use iced::advanced::graphics::core::shell::Waker;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::{self, operation};
 use iced::event::Status;
-use iced::{Event, Size, keyboard, mouse, window};
+use iced::{Event, Point, Size, keyboard, mouse, window};
 use iced_runtime::Action;
 use iced_runtime::user_interface::{Cache, UserInterface};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
+
+fn test_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
 
 struct FocusedInput(Option<widget::Id>);
 
@@ -59,6 +66,45 @@ impl ViewHarness {
         actions: Vec<Action<Message>>,
         events: &[Event],
     ) -> (Vec<Message>, Vec<Status>, Option<widget::Id>) {
+        self.update_at(app, actions, events, mouse::Cursor::Unavailable)
+    }
+
+    fn send(&mut self, app: &mut App, message: Message, events: &[Event]) -> Option<widget::Id> {
+        let task = app.update(message);
+        let actions = immediate_actions(app, task);
+        let (messages, _, _) = self.update(app, actions, events);
+        let actions = apply_widget_messages(app, messages);
+        self.update(app, actions, &[]).2
+    }
+
+    fn mouse(&mut self, app: &mut App, point: Point, event: mouse::Event) -> Status {
+        let (messages, statuses, _) = self.update_at(
+            app,
+            vec![],
+            &[Event::Mouse(event)],
+            mouse::Cursor::Available(point),
+        );
+        let actions = apply_widget_messages(app, messages);
+        self.update(app, actions, &[]);
+        statuses[0]
+    }
+
+    fn click(&mut self, app: &mut App, point: Point) {
+        self.mouse(app, point, mouse::Event::ButtonPressed(mouse::Button::Left));
+        self.mouse(
+            app,
+            point,
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        );
+    }
+
+    fn update_at(
+        &mut self,
+        app: &App,
+        actions: Vec<Action<Message>>,
+        events: &[Event],
+        cursor: mouse::Cursor,
+    ) -> (Vec<Message>, Vec<Status>, Option<widget::Id>) {
         // Match the runtime: rebuild from the previous cache before running
         // operations returned by the application update.
         let mut ui = UserInterface::build(
@@ -88,7 +134,7 @@ impl ViewHarness {
             &window::Headless,
             &Waker::noop(),
             events,
-            mouse::Cursor::Unavailable,
+            cursor,
             &mut self.renderer,
             &mut messages,
         );
@@ -146,10 +192,7 @@ fn apply_widget_messages(app: &mut App, messages: Vec<Message>) -> Vec<Action<Me
 
 #[test]
 fn find_shortcut_focuses_full_app_view_before_and_after_animation() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     let (mut app, _) = App::new();
     set_active_document_text(
@@ -235,17 +278,13 @@ fn find_shortcut_focuses_full_app_view_before_and_after_animation() {
 
 #[test]
 fn startup_new_tab_and_new_window_accept_typing_without_clicking() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     for scenario in ["startup", "new tab", "new window"] {
         let (mut app, _) = App::new();
         let original = app.main_window_id.unwrap();
         let mut view = ViewHarness::new(original);
-        // A dismissed modal can leave the remounted editor unfocused. Creating
-        // a document must establish focus independently of the prior view.
+        // Creating a document must establish focus independently of the prior view.
         view.update(&app, vec![], &[]);
         let task = app.update(match scenario {
             "startup" => Message::WindowOpened(original),
@@ -288,23 +327,16 @@ fn startup_new_tab_and_new_window_accept_typing_without_clicking() {
 }
 
 fn frame(app: &mut App, view: &mut ViewHarness, at: Instant) -> Option<widget::Id> {
-    let task = app.update(Message::ChromeAnimationFrame(at));
-    let actions = immediate_actions(app, task);
-    let (messages, _, _) = view.update(
+    view.send(
         app,
-        actions,
+        Message::ChromeAnimationFrame(at),
         &[Event::Window(window::Event::RedrawRequested(at))],
-    );
-    let actions = apply_widget_messages(app, messages);
-    view.update(app, actions, &[]).2
+    )
 }
 
 #[test]
 fn find_paste_captures_shortcut_while_clipboard_read_is_pending() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     let (mut app, _) = App::new();
     set_active_document_text(
@@ -410,10 +442,7 @@ fn find_paste_captures_shortcut_while_clipboard_read_is_pending() {
 #[cfg(target_os = "macos")]
 #[test]
 fn close_shortcuts_reach_tab_and_window_handlers_from_editor_and_find() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     for close_window in [false, true] {
         for from_find in [false, true] {
@@ -489,12 +518,144 @@ fn close_shortcuts_reach_tab_and_window_handlers_from_editor_and_find() {
     }
 }
 
+fn scrolled_tabs() -> (App, ViewHarness, Point) {
+    let (mut app, _) = App::new();
+    for _ in 0..15 {
+        app.workspace.create_untitled();
+    }
+    let native = app.main_window_id.unwrap();
+    let mut view = ViewHarness::new(native);
+    frame(&mut app, &mut view, Instant::now());
+
+    let bounds = app.tab_geometry[&native].bounds;
+    let track = Point::new(bounds.center_x(), bounds.y + 3.0);
+    view.click(&mut app, track);
+    assert!(app.tab_geometry[&native].tabs[0].1.x < bounds.x);
+    (app, view, track)
+}
+
+#[test]
+fn workbench_overlays_preserve_scrolled_tabs() {
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (mut app, mut view, _) = scrolled_tabs();
+    let native = view.window;
+    let first_tab_x = app.tab_geometry[&native].tabs[0].1.x;
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let bounds = app.tab_geometry[&native].bounds;
+        let file = Point::new(bounds.x + 20.0, crate::ui::title_bar::HEIGHT + 10.0);
+        let toolbar = Point::new(bounds.x + bounds.width - 20.0, bounds.y - 18.0);
+        view.click(&mut app, file);
+        assert_eq!(app.menu.active(), Some(Menu::File));
+        view.click(&mut app, toolbar);
+        assert_eq!(app.menu.active(), None);
+        frame(&mut app, &mut view, Instant::now());
+        assert_eq!(app.tab_geometry[&native].tabs[0].1.x, first_tab_x);
+    }
+
+    app.workspace.active_document_mut().unwrap().mark_dirty();
+    let document = app.workspace.active_document_id();
+    for message in [
+        Message::TabListOpened,
+        Message::TabListClosed,
+        Message::WindowListOpened,
+        Message::WindowListClosed,
+        Message::GoToLineOpened,
+        Message::GoToLineClosed,
+        Message::AboutOpened,
+        Message::AboutClosed,
+        Message::CloseFile,
+        Message::DirtyCloseResolved(document, DirtyCloseDecision::Cancel),
+    ] {
+        let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+        view.send(&mut app, message.clone(), &[redraw]);
+        assert_eq!(
+            app.tab_geometry[&native].tabs[0].1.x, first_tab_x,
+            "{message:?}"
+        );
+    }
+}
+
+#[test]
+fn opening_a_prompt_ends_a_scrollbar_drag() {
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (mut app, mut view, track) = scrolled_tabs();
+    let native = view.window;
+    let bounds = app.tab_geometry[&native].bounds;
+    let first_tab_x = app.tab_geometry[&native].tabs[0].1.x;
+    view.mouse(
+        &mut app,
+        track,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+    );
+
+    // The prompt receives the release while the scrollbar is covered.
+    let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    view.send(&mut app, Message::GoToLineOpened, &[release]);
+    view.send(&mut app, Message::GoToLineClosed, &[]);
+    let position = Point::new(bounds.x + 10.0, bounds.y - 10.0);
+    view.mouse(&mut app, position, mouse::Event::CursorMoved { position });
+    assert_eq!(app.tab_geometry[&native].tabs[0].1.x, first_tab_x);
+}
+
+#[test]
+fn cancelled_window_close_does_not_reopen_a_context_menu_over_the_editor() {
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (mut app, _) = App::new();
+    app.workspace.active_document_mut().unwrap().mark_dirty();
+    let document = app.workspace.active_document_id();
+    let native = app.main_window_id.unwrap();
+    let mut view = ViewHarness::new(native);
+    frame(&mut app, &mut view, Instant::now());
+    let tab = app.tab_geometry[&native].tabs[0].1.center();
+    for point in [tab, Point::new(200.0, tab.y + 100.0)] {
+        let right_click = mouse::Event::ButtonPressed(mouse::Button::Right);
+        assert_eq!(view.mouse(&mut app, point, right_click), Status::Captured);
+        view.send(&mut app, Message::WindowCloseRequested(native), &[]);
+        assert_eq!(app.close_prompt.document(), Some(document));
+        let before = app.workspace.active_document().unwrap().buffer.text();
+        view.send(
+            &mut app,
+            Message::DirtyCloseResolved(document, DirtyCloseDecision::Cancel),
+            &[character("n", keyboard::key::Code::KeyN, false)],
+        );
+        assert_eq!(
+            app.workspace.active_document().unwrap().buffer.text(),
+            format!("{before}n"),
+            "typing after dismissing the menu at {point:?}",
+        );
+    }
+}
+
+#[test]
+fn function_list_focus_moves_to_the_filter_and_back_after_the_last_frame() {
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    let (mut app, _) = App::new();
+    let mut view = ViewHarness::new(app.main_window_id.unwrap());
+    let start = Instant::now();
+    for (elapsed, input) in [
+        (0, crate::ui::function_list_panel::INPUT_ID),
+        (300, crate::ui::editor::EDITOR_ID),
+    ] {
+        let focused = view.send(&mut app, Message::ToggleFunctionList, &[]);
+        assert_eq!(focused, Some(widget::Id::new(input)));
+        let at = start + Duration::from_millis(elapsed);
+        frame(&mut app, &mut view, at);
+        assert_eq!(
+            frame(&mut app, &mut view, at + Duration::from_millis(200)),
+            Some(widget::Id::new(input)),
+        );
+    }
+}
+
 #[test]
 fn hiding_find_preserves_editor_focus_after_its_final_animation_frame() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     let (mut app, _) = App::new();
     let native = app.main_window_id.unwrap();
@@ -531,10 +692,7 @@ fn hiding_find_preserves_editor_focus_after_its_final_animation_frame() {
 
 #[test]
 fn dirty_close_cancel_and_discard_restore_editor_focus_after_fading() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     for (decision, inline_find) in [
         (DirtyCloseDecision::Cancel, false),
@@ -610,10 +768,7 @@ fn dirty_close_cancel_and_discard_restore_editor_focus_after_fading() {
 
 #[test]
 fn dirty_close_save_restores_editor_focus_after_native_dialog_completion() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     for (save_succeeds, newer_find) in [(false, false), (true, false), (false, true), (true, true)]
     {
@@ -720,10 +875,7 @@ fn dirty_close_save_restores_editor_focus_after_native_dialog_completion() {
 
 #[test]
 fn dirty_close_save_encoding_failure_restores_editor_focus_without_native_dialog() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     let (mut app, _) = App::new();
     set_active_document_text(
@@ -797,10 +949,7 @@ fn dirty_close_save_encoding_failure_restores_editor_focus_without_native_dialog
 
 #[test]
 fn find_paste_recovers_after_focus_loss_and_ignores_late_clipboard_results() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
+    let runtime = test_runtime();
     let _entered = runtime.enter();
     let release = Event::Keyboard(keyboard::Event::KeyReleased {
         key: keyboard::Key::Character("v".into()),

@@ -59,6 +59,14 @@ impl App {
                     .then(|| self.window_list_entries()),
                 window_list_query: ui.window_list_query,
                 tab_list_query: ui.is_tab_list_visible.then_some(ui.tab_list_query.as_str()),
+                go_to_line_prompt: ui.go_to_line_prompt.as_ref().map(|prompt| {
+                    ui::view_model::GoToLineView {
+                        input: &prompt.input,
+                        error: prompt.error.as_deref(),
+                        progress: prompt.animation.progress(),
+                        interactive: prompt.animation.target_visible(),
+                    }
+                }),
                 file_status: ui.file_status.as_deref(),
                 active_outline_state: self
                     .workspace
@@ -67,23 +75,6 @@ impl App {
             })
         } else {
             iced::widget::container(iced::widget::text("")).into()
-        };
-        let element = if let Some(prompt) = editor_ui
-            .as_ref()
-            .and_then(|ui| ui.go_to_line_prompt.as_ref())
-        {
-            iced::widget::stack![
-                ui::motion::fade(element, 1.0, ui::styles::editor_background, false),
-                ui::go_to_line_prompt::view(
-                    &prompt.input,
-                    prompt.error.as_deref(),
-                    prompt.animation.progress(),
-                    prompt.animation.target_visible()
-                ),
-            ]
-            .into()
-        } else {
-            element
         };
         if let Some(span) = perf_span {
             span.end_with("");

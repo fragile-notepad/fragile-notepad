@@ -20,7 +20,7 @@ fn tab_row<'a>(workspace: &'a Workspace, settings: &'a EditorSettings) -> Elemen
         editor,
         settings,
         Vec::new(),
-        false,
+        true,
     )
 }
 
@@ -305,7 +305,7 @@ fn tab_context_menu_keeps_editor_ime_disabled_and_releases_selection_modifiers()
     ]
     .into();
     let mut ui = UserInterface::build(
-        wrap(content, &workspace, editor, &settings, Vec::new(), false),
+        wrap(content, &workspace, editor, &settings, Vec::new(), true),
         VIEWPORT.size(),
         user_interface::Cache::new(),
         &mut renderer,

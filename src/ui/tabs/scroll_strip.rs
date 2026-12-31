@@ -27,7 +27,6 @@ const FADE_IN: Duration = Duration::from_millis(120);
 const FADE_OUT: Duration = Duration::from_millis(200);
 const EMPHASIS_DURATION: Duration = Duration::from_millis(100);
 
-#[cfg(test)]
 pub(super) fn view<'a>(tabs: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     strip(tabs, false, false, None)
 }
@@ -422,6 +421,14 @@ impl Widget<Message, Theme, Renderer> for ScrollStrip<'_> {
     }
 
     fn diff(&mut self, tree: &mut Tree) {
+        if !self.track_tabs {
+            // An overlay may consume the release. End the gesture while
+            // keeping the native scrollable and its current offset.
+            let state = tree.state.downcast_mut::<State>();
+            state.grabbed_at = None;
+            state.pressed_tab = None;
+            state.drag_scroll.reset(false);
+        }
         tree.diff_children(std::slice::from_mut(&mut self.content));
     }
 

@@ -113,6 +113,9 @@ impl App {
             ApplicationMessage::ClipboardRead(request, result) => {
                 self.update_clipboard_read(request, result)
             }
+            ApplicationMessage::PasteSyntaxDetected(id, revision, token) => {
+                self.complete_paste_syntax(id, revision, token)
+            }
             ApplicationMessage::ClipboardWritten(_result) => Task::none(),
             ApplicationMessage::BackendBoostRequested => self.request_gpu_boost(),
             ApplicationMessage::BackendBoostConfigured(result) => self.complete_gpu_boost(result),

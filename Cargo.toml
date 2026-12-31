@@ -14,6 +14,7 @@ encoding_rs = { path = "vendor/encoding_rs" }
 futures = "0.3"
 iced = { path = "vendor/iced", default-features = false, features = ["tiny-skia", "tokio", "image-without-codecs", "canvas", "highlighter", "advanced", "web-colors", "linux-theme-detection", "x11", "wayland"] }
 iced_wgpu = { path = "vendor/iced/wgpu", optional = true, default-features = false }
+magika = "2.0.0-rc.1"
 rfd = "0.16"
 regex = "1"
 ropey = "1"

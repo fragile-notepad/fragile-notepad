@@ -4,9 +4,7 @@ pub(in crate::app) mod test_support {
     pub(super) use crate::core::DirtyCloseDecision;
     pub(super) use crate::core::{HardwareAccelerationMode, IndentationMode};
     pub(super) use crate::editor::{EditorAction, EditorBuffer, EditorPosition, EditorSelection};
-    pub(super) use crate::message::{
-        AboutTab, ClipboardMode, Menu, Message, PasteRequest, SaveRequest,
-    };
+    pub(super) use crate::message::{AboutTab, Menu, Message, SaveRequest};
     pub(super) use crate::services::types::{
         FileLoadChunk, FileLoadFailure, FileLoadFinished, OpenedFile,
     };

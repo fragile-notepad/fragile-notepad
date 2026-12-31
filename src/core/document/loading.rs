@@ -175,7 +175,7 @@ impl Document {
         };
 
         // Invalidate font routing before the new text is measured for wrapping.
-        self.revision = self.revision.saturating_add(1);
+        self.advance_text_revision();
         if reset {
             self.buffer = EditorBuffer::from_text(text);
             self.folds.recompute(Vec::new());

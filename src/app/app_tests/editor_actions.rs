@@ -705,10 +705,117 @@ fn cut_action_deletes_selection_as_one_undoable_edit() {
     assert!(!app.workspace.active_document().expect("active").is_dirty);
 }
 
+fn clipboard_read(app: &App, text: &str) -> Message {
+    let request = app
+        .paste_request(app.workspace.active_document_id())
+        .unwrap();
+    Message::ClipboardRead(request, Ok(Arc::new(text.to_owned())))
+}
+
+const PYTHON: &str = "#!/usr/bin/env python3
+import sys
+
+def main():
+    print(sys.argv[1:])
+
+if __name__ == '__main__':
+    main()
+";
+
+#[test]
+fn first_paste_detects_the_language_in_the_original_tab() {
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::NewFile);
+    let id = app.workspace.active_document_id();
+    let task = app.update(clipboard_read(&app, PYTHON));
+    assert_eq!(app.workspace.document(id).unwrap().text(), PYTHON);
+
+    let _ = app.update(Message::NewFile);
+    run_task(&mut app, task);
+    assert_eq!(app.workspace.active_document().unwrap().syntax_token, "txt");
+    let document = app.workspace.document_mut(id).unwrap();
+    assert_eq!(document.syntax_token, "py");
+    assert!(document.syntax_is_automatic());
+    assert!(document.undo());
+    assert_eq!(document.text(), "");
+    assert!(!document.is_dirty);
+}
+
+#[test]
+fn disabling_paste_detection_ignores_pending_results_and_skips_new_checks() {
+    let (mut app, _) = App::new();
+    let pending = app.update(clipboard_read(&app, PYTHON));
+    let _ = app.update(Message::DraftDetectLanguageOnPasteToggled(false));
+    let _ = app.update(Message::ApplySettings);
+    run_task(&mut app, pending);
+    assert_eq!(app.workspace.active_document().unwrap().syntax_token, "txt");
+
+    let _ = app.update(Message::NewFile);
+    let request = app
+        .paste_request(app.workspace.active_document_id())
+        .unwrap();
+    let task = app.update_clipboard_read(request, Ok(Arc::new(PYTHON.to_owned())));
+    assert_eq!(task.units(), 0, "disabled detection should start no worker");
+    let document = app.workspace.active_document().unwrap();
+    assert_eq!(document.text(), PYTHON);
+    assert_eq!(document.syntax_token, "txt");
+}
+
+#[test]
+fn detecting_the_first_paste_does_not_cancel_a_pending_second_paste() {
+    let (mut app, _) = App::new();
+    let json = r#"{"files": ["one.txt", "two.txt"], "active": 0, "settings": {"wrap": true}}"#;
+    let task = app.update(clipboard_read(&app, json));
+    let second = clipboard_read(&app, "\n");
+    run_task(&mut app, task);
+    let _ = app.update(second);
+    let document = app.workspace.active_document().unwrap();
+    assert_eq!(document.syntax_token, "json");
+    assert_eq!(document.text(), format!("{json}\n"));
+}
+
+#[test]
+fn paste_detection_respects_edits_and_language_choices_while_running() {
+    let (mut app, _) = App::new();
+    let task = app.update(clipboard_read(&app, PYTHON));
+    let _ = app.update(Message::Undo);
+    run_task(&mut app, task);
+    assert_eq!(app.workspace.active_document().unwrap().syntax_token, "txt");
+
+    let _ = app.update(Message::NewFile);
+    let task = app.update(clipboard_read(&app, PYTHON));
+    let _ = app.update(Message::LanguageSelected("rs".into()));
+    run_task(&mut app, task);
+    assert_eq!(app.workspace.active_document().unwrap().syntax_token, "rs");
+}
+
+#[test]
+fn paste_skips_existing_files_previously_edited_tabs_and_explicit_plain_text() {
+    let (mut app, _) = App::new();
+    let id = app.workspace.active_document_id();
+    let _ = app.update(Message::EditorAction(
+        id,
+        EditorAction::InsertText("a".into()),
+    ));
+    let _ = app.update(Message::Undo);
+    let edited = app.update(clipboard_read(&app, PYTHON));
+
+    let file = app.workspace.insert_loaded_file("empty.txt", "");
+    let saved = app.update(clipboard_read(&app, PYTHON));
+    let _ = app.update(Message::NewFile);
+    let _ = app.update(Message::LanguageSelected("txt".into()));
+    let plain = app.update(clipboard_read(&app, PYTHON));
+    run_task(&mut app, iced::Task::batch([edited, saved, plain]));
+    for id in [id, file, app.workspace.active_document_id()] {
+        let document = app.workspace.document(id).unwrap();
+        assert_eq!(document.text(), PYTHON);
+        assert_eq!(document.syntax_token, "txt");
+    }
+}
+
 #[test]
 fn clipboard_read_replaces_selection_and_refreshes_find_matches() {
     let (mut app, _) = App::new();
-    let document_id = app.workspace.active_document_id();
 
     app.find.set_query("paste");
     {
@@ -725,26 +832,7 @@ fn clipboard_read_replaces_selection_and_refreshes_find_matches() {
         document.mark_clean();
     }
 
-    let request = PasteRequest {
-        document_id,
-        revision: app
-            .workspace
-            .active_document()
-            .expect("active document")
-            .revision(),
-        selection: EditorSelection::new(EditorPosition::new(0, 0), EditorPosition::new(0, 7)),
-        selection_set: app
-            .workspace
-            .active_document()
-            .expect("active document")
-            .selection_set()
-            .clone(),
-        clipboard_mode: ClipboardMode::Linear,
-    };
-    let _ = app.update(Message::ClipboardRead(
-        request,
-        Ok(Arc::new("paste".to_owned())),
-    ));
+    let _ = app.update(clipboard_read(&app, "paste"));
 
     let document = app.workspace.active_document().expect("active document");
     assert_eq!(document.text(), "paste");
@@ -775,30 +863,12 @@ fn clipboard_read_replaces_original_paste_selection_after_caret_moves() {
         document.mark_clean();
     }
 
-    let request = PasteRequest {
-        document_id,
-        revision: app
-            .workspace
-            .active_document()
-            .expect("active document")
-            .revision(),
-        selection: EditorSelection::new(EditorPosition::new(0, 4), EditorPosition::new(0, 7)),
-        selection_set: app
-            .workspace
-            .active_document()
-            .expect("active document")
-            .selection_set()
-            .clone(),
-        clipboard_mode: ClipboardMode::Linear,
-    };
+    let paste = clipboard_read(&app, "XYZ");
     let _ = app.update(Message::EditorAction(
         document_id,
         EditorAction::PlaceCaret(EditorPosition::new(0, 0)),
     ));
-    let _ = app.update(Message::ClipboardRead(
-        request,
-        Ok(Arc::new("XYZ".to_owned())),
-    ));
+    let _ = app.update(paste);
 
     let document = app.workspace.active_document().expect("active document");
     assert_eq!(document.text(), "abc XYZ");
@@ -827,31 +897,12 @@ fn clipboard_read_is_ignored_after_document_changes() {
         document.mark_clean();
     }
 
-    let request = PasteRequest {
-        document_id,
-        revision: app
-            .workspace
-            .active_document()
-            .expect("active document")
-            .revision(),
-        selection: EditorSelection::new(EditorPosition::new(0, 4), EditorPosition::new(0, 7)),
-        selection_set: app
-            .workspace
-            .active_document()
-            .expect("active document")
-            .selection_set()
-            .clone(),
-        clipboard_mode: ClipboardMode::Linear,
-    };
-
+    let paste = clipboard_read(&app, "XYZ");
     let _ = app.update(Message::EditorAction(
         document_id,
         EditorAction::InsertText("!".to_owned()),
     ));
-    let _ = app.update(Message::ClipboardRead(
-        request,
-        Ok(Arc::new("XYZ".to_owned())),
-    ));
+    let _ = app.update(paste);
 
     let document = app.workspace.active_document().expect("active document");
     assert_eq!(document.text(), "abc !");

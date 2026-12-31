@@ -109,6 +109,7 @@ pub struct EditorSettings {
     pub exit_on_last_window_close: bool,
     pub new_file_encoding: TextEncoding,
     pub new_file_line_ending: LineEnding,
+    pub detect_language_on_paste: bool,
     pub recent_file_limit: usize,
     pub zoom: f32,
     pub scroll_speed: f32,
@@ -349,6 +350,7 @@ impl EditorSettings {
                         "new-file-line-ending",
                         line_ending_key(self.new_file_line_ending),
                     )
+                    .attribute("detect-language-on-paste", self.detect_language_on_paste)
                     .attribute(
                         "recent-file-limit",
                         self.recent_file_limit.min(Self::MAX_RECENT_FILE_LIMIT),
@@ -449,6 +451,12 @@ impl EditorSettings {
                 .and_then(parse_line_ending)
             {
                 settings.new_file_line_ending = ending;
+            }
+            if let Some(enabled) = files
+                .attribute("detect-language-on-paste")
+                .and_then(parse_bool)
+            {
+                settings.detect_language_on_paste = enabled;
             }
             if let Some(limit) = files
                 .attribute("recent-file-limit")
@@ -586,6 +594,7 @@ impl Default for EditorSettings {
             exit_on_last_window_close: true,
             new_file_encoding: TextEncoding::Utf8,
             new_file_line_ending: Self::DEFAULT_NEW_FILE_LINE_ENDING,
+            detect_language_on_paste: true,
             recent_file_limit: Self::DEFAULT_RECENT_FILE_LIMIT,
             zoom: Self::DEFAULT_ZOOM,
             scroll_speed: Self::DEFAULT_SCROLL_SPEED,

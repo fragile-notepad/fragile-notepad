@@ -7,6 +7,7 @@ use crate::editor::{
     CaretMotion, EditorAction, EditorPosition, EditorSelection, FunctionEntry, document_end,
 };
 use crate::message::{ClipboardReadResult, HistoryMessage, Message, PasteRequest};
+use crate::services::file_type;
 
 use super::editor_ops::folds::{
     set_all_folds_collapsed, set_current_fold_collapsed, toggle_current_fold, toggle_fold,
@@ -114,6 +115,18 @@ impl App {
         Task::none()
     }
 
+    pub(super) fn paste_request(&self, document_id: DocumentId) -> Option<PasteRequest> {
+        let document = self.workspace.document(document_id)?;
+        let tab_width = self.settings.indentation.width() as usize;
+        Some(PasteRequest {
+            document_id,
+            revision: document.revision(),
+            selection: document.main_selection(),
+            selection_set: document.selection_set().clone(),
+            clipboard_mode: paste_clipboard_mode(document, tab_width),
+        })
+    }
+
     pub(super) fn update_clipboard_read(
         &mut self,
         request: PasteRequest,
@@ -123,20 +136,54 @@ impl App {
             return Task::none();
         };
         let document_id = request.document_id;
-        if self
-            .workspace
-            .document(document_id)
-            .is_some_and(|document| !document.has_complete_text_index())
-        {
+        let Some(document) = self.workspace.document_mut(document_id) else {
+            return Task::none();
+        };
+        if !document.has_complete_text_index() {
             self.file_status = Some(String::from("Finish loading before editing."));
             return Task::none();
         }
-
-        let changed = self.apply_paste_request(&request, text.as_ref());
-        if changed && let Some(document) = self.workspace.document_mut(document_id) {
-            document.ensure_caret_visible();
+        if !document.text_unchanged_since(request.revision) {
+            return Task::none();
         }
 
+        let detect_syntax =
+            self.settings.detect_language_on_paste && document.can_detect_paste_syntax();
+        let tab_width = self.settings.indentation.width() as usize;
+        document.set_selection_set(request.selection_set);
+        document.preferred_vertical_column = None;
+        if !paste_selection(document, request.clipboard_mode, &text, tab_width) {
+            return Task::none();
+        }
+        document.ensure_caret_visible();
+
+        if !detect_syntax {
+            return Task::none();
+        }
+        let revision = document.revision();
+        Task::future(file_type::detect_syntax(text)).then(move |result| match result {
+            Ok(Some(token)) => {
+                Task::done(Message::PasteSyntaxDetected(document_id, revision, token))
+            }
+            Ok(None) => Task::none(),
+            Err(error) => {
+                eprintln!("Could not detect pasted language: {error}");
+                Task::none()
+            }
+        })
+    }
+
+    pub(super) fn complete_paste_syntax(
+        &mut self,
+        document_id: DocumentId,
+        revision: u64,
+        token: String,
+    ) -> Task<Message> {
+        if self.settings.detect_language_on_paste
+            && let Some(document) = self.workspace.document_mut(document_id)
+        {
+            document.apply_paste_syntax(revision, token);
+        }
         Task::none()
     }
 
@@ -458,18 +505,7 @@ impl App {
                 .map(|text| clipboard::write(text).map(Message::ClipboardWritten))
                 .unwrap_or_else(Task::none),
             EditorAction::Paste => self
-                .workspace
-                .document(document_id)
-                .map(|document| PasteRequest {
-                    document_id,
-                    revision: document.revision(),
-                    selection: document.main_selection(),
-                    selection_set: document.selection_set().clone(),
-                    clipboard_mode: paste_clipboard_mode(
-                        document,
-                        self.settings.indentation.width() as usize,
-                    ),
-                })
+                .paste_request(document_id)
                 .map(|request| {
                     clipboard::read_text()
                         .map(move |result| Message::ClipboardRead(request.clone(), result))
@@ -477,20 +513,6 @@ impl App {
                 .unwrap_or_else(Task::none),
             _ => Task::none(),
         }
-    }
-
-    fn apply_paste_request(&mut self, request: &PasteRequest, text: &str) -> bool {
-        let Some(document) = self.workspace.document_mut(request.document_id) else {
-            return false;
-        };
-        if document.revision() != request.revision {
-            return false;
-        }
-
-        let tab_width = self.settings.indentation.width() as usize;
-        document.set_selection_set(request.selection_set.clone());
-        document.preferred_vertical_column = None;
-        paste_selection(document, request.clipboard_mode, text, tab_width)
     }
 }
 

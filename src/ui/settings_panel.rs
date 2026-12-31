@@ -186,6 +186,13 @@ fn files_pane(dialog: &SettingsDialogState) -> Element<'_, Message> {
                     .width(CONTROL_WIDTH)
                     .into()
                 ),
+                divider(),
+                described_toggle(
+                    "Detect language on paste",
+                    "If your first edit in a new tab is a paste, Google Magika checks the text on this device.",
+                    settings.detect_language_on_paste,
+                    Message::DraftDetectLanguageOnPasteToggled,
+                ),
             ]
             .spacing(12)
             .into()

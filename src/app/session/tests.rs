@@ -1177,6 +1177,24 @@ fn restoration_preserves_automatic_and_manual_language_selection() {
 }
 
 #[test]
+fn unsaved_paste_keeps_its_detected_language_until_saved_with_an_extension() {
+    let mut restored = ready(Session {
+        documents: vec![SessionDocument {
+            text: Some("fn main() {}".into()),
+            syntax_token: Some("rs".into()),
+            syntax_automatic: Some(true),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let document = restored.workspace.active_document_mut().unwrap();
+    assert_eq!(document.syntax_token, "rs");
+    assert!(document.syntax_is_automatic());
+    document.set_path("renamed.py");
+    assert_eq!(document.syntax_token, "py");
+}
+
+#[test]
 fn legacy_sessions_infer_automatic_syntax_when_extension_matches() {
     let mut restored = ready(Session {
         documents: vec![SessionDocument {

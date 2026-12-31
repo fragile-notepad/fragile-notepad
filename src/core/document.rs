@@ -34,6 +34,9 @@ pub const MAX_FULL_DOCUMENT_ANALYSIS_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyntaxTokenSource {
+    /// Only new tabs can infer a language from the first paste.
+    Untitled,
+    /// Follow the file extension on save, including after choosing Plain Text.
     Auto,
     Manual,
 }
@@ -115,6 +118,7 @@ pub struct Document {
     pub defer_analysis: bool,
     pub analysis_pending: bool,
     revision: u64,
+    last_text_revision: u64,
     metadata_dirty: bool,
     metadata_revision: u64,
     syntax_token_source: SyntaxTokenSource,
@@ -128,7 +132,7 @@ impl Document {
             String::new(),
             DEFAULT_SYNTAX_TOKEN.to_owned(),
             Some(LineEnding::Lf),
-            SyntaxTokenSource::Auto,
+            SyntaxTokenSource::Untitled,
         )
     }
 
@@ -237,6 +241,7 @@ impl Document {
             defer_analysis: false,
             analysis_pending: false,
             revision: 0,
+            last_text_revision: 0,
             metadata_dirty: false,
             metadata_revision: 0,
             syntax_token_source,
@@ -260,12 +265,8 @@ impl Document {
 
     pub fn set_path(&mut self, path: impl Into<PathBuf>) {
         let path = path.into();
-        if self.syntax_token_source == SyntaxTokenSource::Auto {
-            let syntax_token = syntax_token_for_path(&path);
-            if self.syntax_token != syntax_token {
-                self.syntax_token = syntax_token;
-                self.refresh_after_syntax_change();
-            }
+        if self.syntax_is_automatic() {
+            self.set_automatic_syntax(syntax_token_for_path(&path));
         }
         if self.path.as_ref() != Some(&path) {
             self.disk_revision = None;
@@ -301,6 +302,16 @@ impl Document {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// A language change advances the revision but leaves pending paste positions valid.
+    pub(crate) fn text_unchanged_since(&self, revision: u64) -> bool {
+        (self.last_text_revision..=self.revision).contains(&revision)
+    }
+
+    fn advance_text_revision(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+        self.last_text_revision = self.revision;
     }
 
     /// Reuses detected CJK languages across redraws, wrapping, and renderer handoffs.
@@ -369,13 +380,19 @@ impl Document {
         }
     }
 
-    pub fn refresh_syntax_from_path(&mut self) {
-        self.syntax_token_source = SyntaxTokenSource::Auto;
-        let syntax_token = self
-            .path
+    fn path_syntax(&self) -> String {
+        self.path
             .as_deref()
             .map(syntax_token_for_path)
-            .unwrap_or_else(|| DEFAULT_SYNTAX_TOKEN.to_owned());
+            .unwrap_or_else(|| DEFAULT_SYNTAX_TOKEN.to_owned())
+    }
+
+    pub fn refresh_syntax_from_path(&mut self) {
+        self.set_automatic_syntax(self.path_syntax());
+    }
+
+    fn set_automatic_syntax(&mut self, syntax_token: String) {
+        self.syntax_token_source = SyntaxTokenSource::Auto;
         if self.syntax_token != syntax_token {
             self.syntax_token = syntax_token;
             self.refresh_after_syntax_change();
@@ -383,41 +400,48 @@ impl Document {
     }
 
     pub fn syntax_is_automatic(&self) -> bool {
-        self.syntax_token_source == SyntaxTokenSource::Auto
+        self.syntax_token_source != SyntaxTokenSource::Manual
+    }
+
+    pub(crate) fn can_detect_paste_syntax(&self) -> bool {
+        self.syntax_token_source == SyntaxTokenSource::Untitled
+            && self.revision == 0
+            && self.buffer.len_bytes() == 0
+    }
+
+    pub(crate) fn apply_paste_syntax(&mut self, revision: u64, token: String) {
+        if self.revision == revision && self.syntax_token_source == SyntaxTokenSource::Untitled {
+            self.set_automatic_syntax(token);
+        }
     }
 
     pub fn restore_syntax(&mut self, token: Option<String>, automatic: Option<bool>) {
-        // Old sessions cannot distinguish a manual choice matching the extension
-        // from automatic detection. Prefer detection when they agree.
-        let detected = self
-            .path
-            .as_deref()
-            .map(syntax_token_for_path)
-            .unwrap_or_else(|| DEFAULT_SYNTAX_TOKEN.to_owned());
-        if automatic.unwrap_or_else(|| token.as_ref().is_none_or(|token| token == &detected)) {
-            self.refresh_syntax_from_path();
-        } else if let Some(token) = token {
-            self.set_syntax_token(token);
+        let from_path = self.path_syntax();
+        // Older sessions only saved a token. A different extension implies a manual choice.
+        let automatic = automatic.unwrap_or_else(|| token.as_ref().is_none_or(|t| t == &from_path));
+        match (automatic, token) {
+            // Unsaved tabs have no extension, so keep the language detected on paste.
+            (true, Some(token)) if self.path.is_none() => self.set_automatic_syntax(token),
+            (true, _) => self.set_automatic_syntax(from_path),
+            (false, Some(token)) => self.set_syntax_token(token),
+            (false, None) => {}
         }
     }
 
     pub fn set_syntax_token(&mut self, syntax_token: impl Into<String>) {
-        let syntax_token = syntax_token.into();
-
-        let syntax_token = if syntax_token.is_empty() {
-            DEFAULT_SYNTAX_TOKEN.to_owned()
-        } else {
-            syntax_token
-        };
-        let syntax_token_source = if syntax_token == DEFAULT_SYNTAX_TOKEN {
+        let mut token = syntax_token.into();
+        if token.is_empty() {
+            token = DEFAULT_SYNTAX_TOKEN.to_owned();
+        }
+        let source = if token == DEFAULT_SYNTAX_TOKEN {
             SyntaxTokenSource::Auto
         } else {
             SyntaxTokenSource::Manual
         };
 
-        if self.syntax_token != syntax_token || self.syntax_token_source != syntax_token_source {
-            self.syntax_token = syntax_token;
-            self.syntax_token_source = syntax_token_source;
+        if self.syntax_token != token || self.syntax_token_source != source {
+            self.syntax_token = token;
+            self.syntax_token_source = source;
             self.refresh_after_syntax_change();
         }
     }
@@ -478,7 +502,7 @@ impl Document {
     /// Refreshes an inclusive span of changed logical lines. Supplying the
     /// complete edit span lets unchanged lines retain their wrap measurements.
     pub fn refresh_text_lines(&mut self, first_changed_line: usize, last_changed_line: usize) {
-        self.revision = self.revision.saturating_add(1);
+        self.advance_text_revision();
         self.caret_row_affinities.clear();
         if self.defer_analysis {
             self.analysis_pending = self.has_complete_text_index();

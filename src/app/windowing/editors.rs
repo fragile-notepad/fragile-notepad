@@ -161,6 +161,7 @@ impl App {
         };
         let document = match message {
             Message::EditorAction(id, _)
+            | Message::PasteSyntaxDetected(id, _, _)
             | Message::WrapFinished(id, _)
             | Message::ViewportGeometrySettled(id, _, _)
             | Message::TabSelected(id)

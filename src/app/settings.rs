@@ -207,6 +207,10 @@ impl App {
                     };
                 Task::none()
             }
+            SettingsMessage::DraftDetectLanguageOnPasteToggled(enabled) => {
+                self.settings_dialog.draft.detect_language_on_paste = enabled;
+                Task::none()
+            }
             SettingsMessage::DraftRecentFileLimitChanged(value) => {
                 if let Ok(limit) = value.parse::<usize>()
                     && (EditorSettings::MIN_RECENT_FILE_LIMIT
@@ -690,6 +694,7 @@ pub(super) fn merge_initial_settings(
         auto_save,
         new_file_encoding,
         new_file_line_ending,
+        detect_language_on_paste,
         recent_file_limit,
         zoom,
         scroll_speed,

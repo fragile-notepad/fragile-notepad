@@ -300,19 +300,24 @@ fn new_file_defaults_remain_draft_until_saved_and_cancel_resets_them() {
         TextEncoding::Utf16LeBom,
     ));
     let _ = app.update(Message::DraftNewFileLineEndingSelected(LineEnding::CrLf));
+    let _ = app.update(Message::DraftDetectLanguageOnPasteToggled(false));
+    assert!(app.settings.detect_language_on_paste);
     assert_eq!(app.settings.new_file_encoding, TextEncoding::Utf8);
     assert_eq!(
         app.settings.new_file_line_ending,
         EditorSettings::DEFAULT_NEW_FILE_LINE_ENDING
     );
     let _ = app.update(Message::SaveSettings);
+    assert!(!app.settings.detect_language_on_paste);
     assert_eq!(app.settings.new_file_encoding, TextEncoding::Utf16LeBom);
     assert_eq!(app.settings.new_file_line_ending, LineEnding::CrLf);
     assert!(app.settings_persistence.flush_scheduled());
 
     let _ = app.update(Message::DraftNewFileEncodingSelected(TextEncoding::Utf8));
     let _ = app.update(Message::DraftNewFileLineEndingSelected(LineEnding::Lf));
+    let _ = app.update(Message::DraftDetectLanguageOnPasteToggled(true));
     let _ = app.update(Message::CancelSettings);
+    assert!(!app.settings_dialog.draft.detect_language_on_paste);
     assert_eq!(
         app.settings_dialog.draft.new_file_encoding,
         TextEncoding::Utf16LeBom

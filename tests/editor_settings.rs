@@ -71,9 +71,11 @@ fn file_preferences_legacy_and_malformed_xml_preserve_existing_defaults() {
     for xml in [
         "<fragile-notepad-settings version=\"1\" />",
         "<fragile-notepad-settings><files /></fragile-notepad-settings>",
+        r#"<fragile-notepad-settings><files detect-language-on-paste="maybe" /></fragile-notepad-settings>"#,
         "<fragile-notepad-settings><files new-file-encoding=\"unknown\" new-file-line-ending=\"unknown\" recent-file-limit=\"-1\" /></fragile-notepad-settings>",
     ] {
         let restored = EditorSettings::from_xml_str(xml);
+        assert!(restored.detect_language_on_paste);
         assert_eq!(restored.new_file_encoding, TextEncoding::Utf8);
         assert_eq!(
             restored.new_file_line_ending,
@@ -577,6 +579,7 @@ fn editor_settings_round_trip_preserves_general_and_decoration_settings() {
     let mut settings = EditorSettings::default();
     settings.set_word_wrap(false);
     settings.set_auto_save(true);
+    settings.detect_language_on_paste = false;
     settings.set_zoom(1.5);
     settings.set_scroll_speed(2.25);
     settings.smooth_scrolling = false;

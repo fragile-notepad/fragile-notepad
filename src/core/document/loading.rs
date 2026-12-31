@@ -268,8 +268,7 @@ impl Document {
             self.set_main_selection(EditorSelection::new(start, start));
         }
         self.history = EditorHistory::new("");
-        self.metadata_dirty = false;
-        self.is_dirty = false;
+        self.mark_clean();
         self.line_ending = detect_line_ending_in_chunks(self.buffer.chunks());
         self.encoding = encoding;
         self.load_state = DocumentLoadState::Complete;

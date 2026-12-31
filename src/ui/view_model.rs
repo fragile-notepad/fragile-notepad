@@ -60,6 +60,7 @@ pub(crate) struct WorkbenchView<'a> {
     pub tab_list_query: Option<&'a str>,
     pub go_to_line_prompt: Option<GoToLineView<'a>>,
     pub file_status: Option<&'a str>,
+    pub confirming_reload: bool,
     pub path_copy_feedback: Option<PathCopyFeedback>,
     pub active_outline_state: Option<&'a OutlineState>,
 }

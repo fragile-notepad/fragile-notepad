@@ -17,7 +17,7 @@ fn preserve_after_save_error(document: &mut Document, error: &FileError) {
     ) {
         // A failed write cannot establish that even previously saved text is
         // still available on disk. Keep it in recovery and require a close choice.
-        document.mark_dirty();
+        document.mark_disk_dirty();
     }
     if matches!(error, FileError::FileChanged)
         && document.disk_state != crate::core::DiskState::Missing
@@ -541,6 +541,24 @@ mod tests {
                 Some(FileRevision::from_bytes(b"saved text"))
             );
         }
+    }
+
+    #[test]
+    fn saving_a_copy_over_the_source_dismisses_the_reload_prompt() {
+        let (mut app, file) = clean_file_app();
+        let id = app.workspace.active_document_id();
+        let _ = app.update(Message::EditorAction(
+            id,
+            crate::editor::EditorAction::InsertText("local ".into()),
+        ));
+        app.workspace.document_mut(id).unwrap().disk_state = DiskState::Changed;
+        let _ = app.update(Message::ReloadFromDisk);
+        assert!(app.files.confirming_reload(id));
+
+        let request = save_request(&app);
+        let _ = app.update(Message::FileCopySaved(request, Ok(file.0.clone())));
+        assert!(!app.files.confirming_reload(id));
+        assert!(app.workspace.document(id).unwrap().is_dirty);
     }
 
     #[test]

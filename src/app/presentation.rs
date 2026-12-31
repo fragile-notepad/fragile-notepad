@@ -76,6 +76,8 @@ impl App {
                     }
                 }),
                 file_status: ui.file_status.as_deref(),
+                confirming_reload: active_document
+                    .is_some_and(|doc| self.files.confirming_reload(doc.id)),
                 path_copy_feedback,
                 active_outline_state: active_document
                     .and_then(|d| self.outline_parsing.state_for(d)),

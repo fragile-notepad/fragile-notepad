@@ -1,8 +1,10 @@
 //! Opening, reloading, and streamed file loading.
 
+use super::FileOperations;
 use crate::app::App;
 use crate::core::{
-    DocumentId, DocumentIndexState, DocumentLoadGeneration, DocumentLoadState, TextEncoding,
+    DiskState, Document, DocumentId, DocumentIndexState, DocumentLoadGeneration, DocumentLoadState,
+    TextEncoding,
 };
 use crate::message::Message;
 use crate::services::chunked_file::{self, DEFAULT_CHUNK_SIZE};
@@ -12,6 +14,32 @@ use crate::services::types::{
 };
 use iced::{Task, window};
 use std::path::PathBuf;
+
+pub(super) enum Reload {
+    FromDisk,
+    DiscardChanges(DocumentId),
+    WithEncoding(TextEncoding),
+}
+
+impl FileOperations {
+    /// Show progress on the live tab but keep incoming text separate until the read succeeds.
+    fn stage_reload(&mut self, document: &mut Document, path: PathBuf) -> FileLoadRequest {
+        let generation = DocumentLoadGeneration::next();
+        let staged = Document::loading(document.id, path.clone(), generation);
+        document.load_state = staged.load_state;
+        document.index_state = staged.index_state;
+        self.forget_disk_check(document.id);
+        self.pending_reloads.insert(document.id, staged);
+        self.is_loading = true;
+
+        FileLoadRequest {
+            document_id: document.id,
+            generation,
+            path,
+            chunk_size: DEFAULT_CHUNK_SIZE,
+        }
+    }
+}
 
 impl App {
     pub(super) fn open_done(&mut self, result: FileOpenResult) -> Task<Message> {
@@ -27,7 +55,7 @@ impl App {
                     {
                         document.complete_loading(generation, opened.contents.as_ref().clone());
                         document.disk_revision = Some(opened.disk_revision);
-                        document.disk_state = crate::core::DiskState::Current;
+                        document.disk_state = DiskState::Current;
                     }
                     if let Some(owner) = self.workspace.owner_of(document_id) {
                         self.switch_editor(owner);
@@ -129,14 +157,6 @@ impl App {
         Task::batch([auto_save, load])
     }
 
-    pub(super) fn reload_active_from_disk(&mut self) -> Task<Message> {
-        let encoding = self
-            .workspace
-            .active_document()
-            .map(|document| document.encoding);
-        self.reload_active_with_encoding(encoding)
-    }
-
     pub(super) fn reopen_active_with_encoding(&mut self, encoding: TextEncoding) -> Task<Message> {
         let Some(document) = self.workspace.active_document_mut() else {
             return Task::none();
@@ -149,60 +169,49 @@ impl App {
             document.set_encoding(encoding);
             return Task::none();
         }
-        self.reload_active_with_encoding(Some(encoding))
+        self.reload_active(Reload::WithEncoding(encoding))
     }
 
-    fn reload_active_with_encoding(&mut self, encoding: Option<TextEncoding>) -> Task<Message> {
-        let document_id = self.workspace.active_document_id();
-        let Some(document) = self.workspace.document(document_id) else {
+    pub(super) fn reload_active(&mut self, reload: Reload) -> Task<Message> {
+        let Some(document) = self.workspace.active_document_mut() else {
             return Task::none();
         };
-
         let Some(path) = document.path.clone() else {
-            self.file_status = Some(String::from("Reload from disk requires a saved file."));
+            self.file_status = Some("Reload from disk requires a saved file.".into());
             return Task::none();
         };
-
-        if document.is_dirty {
-            self.file_status = Some(String::from("Save changes before reloading from disk."));
-            return Task::none();
-        }
-
         if document.is_loading_or_indexing() {
-            self.file_status = Some(String::from("Finish loading before reloading."));
+            self.file_status = Some("Finish loading before reloading.".into());
             return Task::none();
         }
-
         if self.files.pending_save.is_some() {
             self.file_status = Some("Finish the current save before reloading.".into());
             return Task::none();
         }
 
-        let generation = DocumentLoadGeneration::next();
-        self.files.forget_disk_check(document_id);
-        if let Some(document) = self.workspace.document_mut(document_id) {
-            document.load_state = DocumentLoadState::Loading {
-                generation,
-                bytes_read: 0,
-                total_bytes: None,
-            };
-            document.index_state = DocumentIndexState::Pending { generation };
-            let staged = crate::core::Document::loading(document_id, path.clone(), generation);
-            self.files.pending_reloads.insert(document_id, staged);
-        }
+        let changed = document.disk_state == DiskState::Changed;
+        let encoding = match reload {
+            Reload::DiscardChanges(id) => {
+                if id != document.id || !changed || !self.files.confirming_reload(id) {
+                    return Task::none();
+                }
+                document.encoding
+            }
+            Reload::FromDisk if changed && document.has_local_changes() => {
+                self.files.reload_prompts.insert(document.id);
+                return Task::none();
+            }
+            Reload::FromDisk if changed || !document.is_dirty => document.encoding,
+            Reload::WithEncoding(encoding) if !document.is_dirty => encoding,
+            _ => {
+                self.file_status = Some("Save changes before reloading from disk.".into());
+                return Task::none();
+            }
+        };
 
-        self.files.is_loading = true;
+        let request = self.files.stage_reload(document, path);
         self.file_status = None;
-
-        self.start_load_request_with_encoding(
-            FileLoadRequest {
-                document_id,
-                generation,
-                path,
-                chunk_size: DEFAULT_CHUNK_SIZE,
-            },
-            encoding,
-        )
+        self.start_load_request_with_encoding(request, Some(encoding))
     }
 
     pub(super) fn load_progress(&mut self, progress: FileLoadProgress) -> Task<Message> {
@@ -299,7 +308,7 @@ impl App {
                     return Task::none();
                 }
                 document.disk_revision = Some(finished.disk_revision);
-                document.disk_state = crate::core::DiskState::Current;
+                document.disk_state = DiskState::Current;
                 self.files.forget_disk_check(finished.document_id);
                 document.set_had_decoding_errors(finished.had_errors);
 
@@ -333,12 +342,10 @@ impl App {
                 document.index_state = DocumentIndexState::Complete;
                 document.disk_state = match failure.error {
                     crate::services::types::FileError::Io(std::io::ErrorKind::NotFound) => {
-                        crate::core::DiskState::Missing
+                        DiskState::Missing
                     }
-                    crate::services::types::FileError::Io(kind) => {
-                        crate::core::DiskState::Unreadable(kind)
-                    }
-                    _ => crate::core::DiskState::Changed,
+                    crate::services::types::FileError::Io(kind) => DiskState::Unreadable(kind),
+                    _ => DiskState::Changed,
                 };
             }
             if self.workspace.active_document_id() == failure.document_id {
@@ -504,7 +511,7 @@ mod tests {
         );
 
         // A failed reload preserves the text and its safety state.
-        let _ = app.reload_active_from_disk();
+        let _ = app.update(Message::ReloadFromDisk);
         let document = app.workspace.active_document().unwrap();
         let failure = FileLoadFailure {
             document_id: document.id,
@@ -521,7 +528,7 @@ mod tests {
         );
 
         std::fs::write(&file.0, b"\xef\xbb\xbfclean").unwrap();
-        let task = app.reload_active_from_disk();
+        let task = app.update(Message::ReloadFromDisk);
         run_task(&mut app, task);
         let document = app.workspace.active_document().unwrap();
         assert_eq!(document.text(), "clean");

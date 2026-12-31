@@ -1,11 +1,18 @@
 use super::*;
 use crate::app::CloseGoal;
 use crate::app::tests::test_support::{TestFile, run_task};
+use crate::core::{DocumentId, FileRevision};
 use crate::editor::EditorAction;
 use crate::services::file_system;
 
 fn open_file(app: &mut App, file: &TestFile) {
     let task = Task::perform(file_system::load_file(file.0.clone()), Message::FileOpened);
+    run_task(app, task);
+}
+
+fn change_file_on_disk(app: &mut App, file: &TestFile) {
+    std::fs::write(&file.0, b"external text").unwrap();
+    let task = app.check_disk_files();
     run_task(app, task);
 }
 
@@ -41,6 +48,31 @@ fn deleted_clean_file_keeps_text_and_undo_history() {
 }
 
 #[test]
+fn disk_change_alone_reloads_without_confirmation() {
+    let file = TestFile::new(b"saved text");
+    let mut app = App::new().0;
+    open_file(&mut app, &file);
+    let id = app.workspace.active_document_id();
+    change_file_on_disk(&mut app, &file);
+    assert!(app.workspace.document(id).unwrap().is_dirty);
+
+    let task = app.update(Message::ReloadFromDisk);
+    assert!(app.files.is_reloading(id));
+    assert_eq!(app.workspace.document(id).unwrap().text(), "saved text");
+    run_task(&mut app, task);
+
+    assert_eq!(app.workspace.active_document_id(), id);
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.text(), "external text");
+    assert_eq!(document.disk_state, DiskState::Current);
+    assert!(!document.is_dirty);
+    assert_eq!(
+        document.disk_revision,
+        Some(FileRevision::from_bytes(b"external text"))
+    );
+}
+
+#[test]
 fn changed_disk_file_preserves_unsaved_edits_and_external_text() {
     let file = TestFile::new(b"original text");
     let mut app = App::new().0;
@@ -52,10 +84,7 @@ fn changed_disk_file_preserves_unsaved_edits_and_external_text() {
         id,
         EditorAction::InsertText("unsaved editor text".into()),
     ));
-    std::fs::write(&file.0, b"external text").unwrap();
-
-    let task = app.check_disk_files();
-    run_task(&mut app, task);
+    change_file_on_disk(&mut app, &file);
 
     let document = app.workspace.document(id).unwrap();
     assert_eq!(document.text(), "unsaved editor text");
@@ -64,6 +93,74 @@ fn changed_disk_file_preserves_unsaved_edits_and_external_text() {
     assert!(document.is_dirty);
     assert!(document.can_undo());
     assert_eq!(std::fs::read(&file.0).unwrap(), b"external text");
+
+    let _ = app.update(Message::ReloadFromDisk);
+    assert!(app.files.confirming_reload(id));
+    assert!(!app.files.is_reloading(id));
+    let _ = app.update(Message::CancelReload(id));
+    assert!(!app.files.confirming_reload(id));
+    assert_eq!(
+        app.workspace.document(id).unwrap().text(),
+        "unsaved editor text"
+    );
+}
+
+fn app_with_reload_prompt() -> (App, TestFile, DocumentId) {
+    let file = TestFile::new(b"original");
+    let mut app = App::new().0;
+    open_file(&mut app, &file);
+    let id = app.workspace.active_document_id();
+    change_file_on_disk(&mut app, &file);
+
+    let _ = app.update(Message::EditorAction(
+        id,
+        EditorAction::InsertText("my ".into()),
+    ));
+    let _ = app.update(Message::ReloadFromDisk);
+    assert!(app.files.confirming_reload(id));
+    (app, file, id)
+}
+
+#[test]
+fn discard_reloads_the_changed_file() {
+    let (mut app, _file, id) = app_with_reload_prompt();
+    let task = app.update(Message::DiscardAndReload(id));
+    run_task(&mut app, task);
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.text(), "external text");
+    assert!(!document.is_dirty);
+    assert_eq!(document.disk_state, DiskState::Current);
+    assert!(!app.files.confirming_reload(id));
+}
+
+#[test]
+fn further_edits_cancel_the_reload_prompt() {
+    let (mut app, _file, id) = app_with_reload_prompt();
+    let _ = app.update(Message::EditorAction(
+        id,
+        EditorAction::InsertText("new ".into()),
+    ));
+    let _ = app.update(Message::DiscardAndReload(id));
+    assert!(!app.files.is_reloading(id));
+    assert!(!app.files.confirming_reload(id));
+    assert_eq!(
+        app.workspace.document(id).unwrap().text(),
+        "my new original"
+    );
+}
+
+#[test]
+fn failed_reload_preserves_unsaved_edits_after_discard() {
+    let (mut app, file, id) = app_with_reload_prompt();
+    std::fs::remove_file(&file.0).unwrap();
+    let task = app.update(Message::DiscardAndReload(id));
+    run_task(&mut app, task);
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.disk_state, DiskState::Missing);
+    assert_eq!(document.text(), "my original");
+    assert!(document.is_dirty);
+    assert!(document.can_undo());
+    assert!(document.has_complete_text_index());
 }
 
 #[test]

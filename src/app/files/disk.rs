@@ -98,9 +98,11 @@ impl App {
         }
         if let Some(state) = check.state {
             document.disk_state = state;
+            if state != DiskState::Changed {
+                self.files.reload_prompts.remove(&document.id);
+            }
             if state != DiskState::Current {
-                // Even a previously clean buffer may now be the only copy.
-                document.mark_dirty();
+                document.mark_disk_dirty();
             }
         }
         self.files.disk_stamps.insert(document.id, check);

@@ -292,6 +292,8 @@ message_catalog! {
         FileSaved(arg0: SaveRequest, arg1: FileSaveResult) => Defer,
         FileCopySaved(arg0: SaveRequest, arg1: FileSaveResult) => Defer,
         ReloadFromDisk => Reject,
+        DiscardAndReload(document: DocumentId) => Reject,
+        CancelReload(document: DocumentId) => Reject,
         EncodingSelected(arg0: TextEncoding) => Reject,
         EncodingConverted(arg0: TextEncoding) => Reject,
         CloseFile => Reject,

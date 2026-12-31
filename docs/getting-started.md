@@ -68,6 +68,21 @@ A second launch forwards files to the running instance. Relative paths use the
 launching shell's working directory. See [Command line](reference/runtime-options.md#command-line)
 for multiple files and filenames that begin with a hyphen.
 
+### When a file changes on disk
+
+When the **File changed on disk** warning appears, you can keep editing the
+text in your tab. The warning bar offers two actions.
+
+- To keep both versions, choose **Save As** and save your copy under a
+  different name. **Save As** is also available if the original file is
+  missing or unreadable.
+- To replace your copy with the version on disk, choose **Reload from disk**.
+  If you have unsaved edits, choose **Discard** to reload or **Cancel** to
+  keep your edits.
+
+A successful reload clears the tab's undo history. If the reload fails,
+your text and undo history stay intact.
+
 ## Change preferences
 
 Open **Settings > Preferences...** to configure appearance, editing, display,

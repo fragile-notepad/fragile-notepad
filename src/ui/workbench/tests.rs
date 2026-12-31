@@ -19,91 +19,105 @@ impl Operation for NoticeText {
     }
 }
 
+fn check_notice(renderer: &Renderer, document: &Document, confirming: bool, width: f32) -> f32 {
+    let viewport = Rectangle::with_size(Size::new(width, 600.0));
+    let mut content = disk_notice_slot(Some(document), confirming);
+    let mut tree = Tree::empty();
+    tree.diff(content.as_widget_mut());
+    let widget = content.as_widget_mut();
+    let node = widget.layout(
+        &mut tree,
+        renderer,
+        &layout::Limits::new(Size::ZERO, viewport.size()),
+    );
+    assert!(node.bounds().is_within(&viewport));
+    if document.disk_state == DiskState::Current {
+        return node.bounds().height;
+    }
+
+    let layout = Layout::new(&node);
+    let mut text = NoticeText::default();
+    widget.operate(&mut tree, layout, renderer, &mut text);
+    for (label, bounds) in &text.0 {
+        assert!(
+            bounds.width > 0.0 && bounds.height > 0.0,
+            "{label} has no size"
+        );
+        assert!(
+            bounds.is_within(&node.bounds()),
+            "{label} extends outside the notice"
+        );
+    }
+
+    let find = |name: &str| text.0.iter().find(|(label, _)| label == name);
+    let mut click = |name: &str| {
+        let (_, bounds) = find(name).unwrap_or_else(|| panic!("missing {name} action"));
+        let mut messages = Vec::new();
+        for event in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            widget.update(
+                &mut tree,
+                &Event::Mouse(event),
+                layout,
+                mouse::Cursor::Available(bounds.center()),
+                renderer,
+                &mut Shell::new(&window::Headless, Waker::noop(), &mut messages),
+                &viewport,
+            );
+        }
+        assert_eq!(messages.len(), 1, "clicking {name} should send one command");
+        messages.pop().unwrap()
+    };
+
+    if confirming {
+        assert!(
+            text.0
+                .iter()
+                .any(|(s, _)| s.contains("Discard unsaved changes"))
+        );
+        assert!(matches!(click("Cancel"), Message::CancelReload(id) if id == document.id));
+        assert!(matches!(click("Discard"), Message::DiscardAndReload(id) if id == document.id));
+    } else {
+        assert!(text.0.iter().any(|(s, _)| s.contains("keep editing")));
+        assert!(matches!(click("Save As"), Message::SaveFileAs));
+        if document.disk_state == DiskState::Changed {
+            assert!(matches!(click("Reload from disk"), Message::ReloadFromDisk));
+        } else {
+            assert!(find("Reload from disk").is_none());
+        }
+    }
+    node.bounds().height
+}
+
 #[test]
-fn disk_notice_wraps_and_save_as_remains_clickable_in_a_narrow_window() {
+fn disk_notice_wraps_and_keeps_its_actions_clickable_in_a_narrow_window() {
     let renderer = futures::executor::block_on(<Renderer as Headless>::new(
         renderer::Settings::default(),
         Some("tiny-skia"),
     ))
     .expect("CPU headless renderer must be available");
-    let mut document = Document::untitled(DocumentId::new(7));
-    document.set_path("notes.txt");
+    let mut document = Document::from_path(DocumentId::new(7), "notes.txt", "notes");
+    assert_eq!(check_notice(&renderer, &document, false, 240.0), 0.0);
 
-    for state in [
-        DiskState::Missing,
-        DiskState::Changed,
-        DiskState::Unreadable(std::io::ErrorKind::PermissionDenied),
-        DiskState::Unreadable(std::io::ErrorKind::Other),
+    for (state, confirming) in [
+        (DiskState::Missing, false),
+        (DiskState::Changed, false),
+        (DiskState::Changed, true),
+        (
+            DiskState::Unreadable(std::io::ErrorKind::PermissionDenied),
+            false,
+        ),
+        (DiskState::Unreadable(std::io::ErrorKind::Other), false),
     ] {
         document.disk_state = state;
-        let mut heights = Vec::new();
-        for width in [240.0, 800.0] {
-            let viewport = Rectangle::with_size(Size::new(width, 600.0));
-            let mut content = disk_notice_slot(Some(&document));
-            let mut tree = Tree::empty();
-            tree.diff(content.as_widget_mut());
-            let node = content.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &layout::Limits::new(Size::ZERO, viewport.size()),
-            );
-            heights.push(node.bounds().height);
-            let mut text = NoticeText::default();
-            content
-                .as_widget_mut()
-                .operate(&mut tree, Layout::new(&node), &renderer, &mut text);
-            assert!(
-                text.0
-                    .iter()
-                    .any(|(label, _)| label.contains("keep editing"))
-            );
-            for (_, bounds) in &text.0 {
-                assert!(bounds.width > 0.0 && bounds.height > 0.0);
-                assert!(bounds.x >= 0.0 && bounds.x + bounds.width <= width);
-                assert!(bounds.y >= 0.0 && bounds.y + bounds.height <= node.bounds().height);
-            }
-            let button = text
-                .0
-                .iter()
-                .find(|(label, _)| label == "Save As")
-                .expect("the notice must offer Save As")
-                .1;
-            let mut messages = Vec::new();
-            for event in [
-                mouse::Event::ButtonPressed(mouse::Button::Left),
-                mouse::Event::ButtonReleased(mouse::Button::Left),
-            ] {
-                let mut shell = Shell::new(&window::Headless, Waker::noop(), &mut messages);
-                content.as_widget_mut().update(
-                    &mut tree,
-                    &Event::Mouse(event),
-                    Layout::new(&node),
-                    mouse::Cursor::Available(button.center()),
-                    &renderer,
-                    &mut shell,
-                    &viewport,
-                );
-            }
-            assert!(matches!(messages.as_slice(), [Message::SaveFileAs]));
-        }
+        let narrow = check_notice(&renderer, &document, confirming, 240.0);
+        let wide = check_notice(&renderer, &document, confirming, 800.0);
+        assert!(narrow > wide, "the notice must wrap at narrow widths");
         assert!(
-            heights[0] > heights[1],
-            "the notice must wrap at narrow widths"
-        );
-        assert!(
-            heights[1] <= 32.0,
+            wide <= 32.0,
             "the notice should stay compact when its text fits"
         );
     }
-
-    document.disk_state = DiskState::Current;
-    let mut content = disk_notice_slot(Some(&document));
-    let mut tree = Tree::empty();
-    tree.diff(content.as_widget_mut());
-    let node = content.as_widget_mut().layout(
-        &mut tree,
-        &renderer,
-        &layout::Limits::new(Size::ZERO, Size::new(240.0, 600.0)),
-    );
-    assert_eq!(node.bounds().height, 0.0);
 }

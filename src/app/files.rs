@@ -5,7 +5,7 @@ use crate::core::{Document, DocumentId};
 use crate::message::{FileMessage, Message, SaveRequest};
 use crate::services;
 use iced::{Task, window};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub(super) struct FileOperations {
     is_loading: bool,
     pending_save: Option<SaveRequest>,
     pending_auto_saves: VecDeque<DocumentId>,
+    reload_prompts: HashSet<DocumentId>,
     pending_reloads: HashMap<DocumentId, Document>,
     pending_save_all: VecDeque<DocumentId>,
     pending_close_after_save: Option<DocumentId>,
@@ -37,6 +38,10 @@ pub(super) struct FileOperations {
 }
 
 impl FileOperations {
+    pub(super) fn confirming_reload(&self, id: DocumentId) -> bool {
+        self.reload_prompts.contains(&id)
+    }
+
     pub(super) fn is_reloading(&self, id: DocumentId) -> bool {
         self.pending_reloads.contains_key(&id)
     }
@@ -54,6 +59,7 @@ impl FileOperations {
     fn forget_disk_check(&mut self, id: DocumentId) {
         self.disk_stamps.remove(&id);
         self.disk_check_ids.remove(&id);
+        self.reload_prompts.remove(&id);
     }
 }
 
@@ -277,7 +283,14 @@ impl App {
             FileMessage::FileCopySaved(request, result) => self.save_copy_done(request, result),
             FileMessage::ReloadFromDisk => {
                 self.menu.close();
-                self.reload_active_from_disk()
+                self.reload_active(loading::Reload::FromDisk)
+            }
+            FileMessage::DiscardAndReload(id) => {
+                self.reload_active(loading::Reload::DiscardChanges(id))
+            }
+            FileMessage::CancelReload(id) => {
+                self.files.reload_prompts.remove(&id);
+                Task::none()
             }
             FileMessage::EncodingSelected(encoding) => {
                 self.menu.close();
@@ -408,6 +421,9 @@ impl FileOperations {
         use crate::core::workspace::changes::WorkspaceEvent as W;
         if let Event::Workspace(W::DocumentClosed(id)) = event {
             self.forget_document(id);
+        }
+        if let Event::Workspace(W::ContentChanged(id) | W::MetadataChanged(id)) = event {
+            self.reload_prompts.remove(&id);
         }
         if matches!(
             event,

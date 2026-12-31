@@ -126,6 +126,7 @@ pub struct Document {
     revision: u64,
     last_text_revision: u64,
     metadata_dirty: bool,
+    disk_dirty: bool,
     metadata_revision: u64,
     syntax_token_source: SyntaxTokenSource,
 }
@@ -256,6 +257,7 @@ impl Document {
             revision: 0,
             last_text_revision: 0,
             metadata_dirty: false,
+            disk_dirty: false,
             metadata_revision: 0,
             syntax_token_source,
         }
@@ -294,6 +296,16 @@ impl Document {
         self.is_dirty = true;
     }
 
+    /// Keep this copy for recovery and prompt on close even without local edits.
+    pub(crate) fn mark_disk_dirty(&mut self) {
+        self.disk_dirty = true;
+        self.is_dirty = true;
+    }
+
+    pub(crate) fn has_local_changes(&self) -> bool {
+        self.metadata_dirty || self.history.is_dirty("")
+    }
+
     pub fn invalidate_clean_checkpoint(&mut self) {
         self.history.invalidate_clean_checkpoint();
         self.is_dirty = true;
@@ -302,6 +314,7 @@ impl Document {
     pub fn mark_clean(&mut self) {
         self.history.mark_clean("");
         self.metadata_dirty = false;
+        self.disk_dirty = false;
         self.is_dirty = false;
     }
 
@@ -709,7 +722,7 @@ impl Document {
     }
 
     fn refresh_dirty_state(&mut self) {
-        self.is_dirty = self.metadata_dirty || self.history.is_dirty("");
+        self.is_dirty = self.disk_dirty || self.has_local_changes();
     }
 
     fn refresh_after_syntax_change(&mut self) {

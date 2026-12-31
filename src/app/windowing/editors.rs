@@ -161,6 +161,7 @@ impl App {
         };
         let document = match message {
             Message::EditorAction(id, _)
+            | Message::WrapFinished(id, _)
             | Message::ViewportGeometrySettled(id, _, _)
             | Message::TabSelected(id)
             | Message::TabClosed(id)
@@ -214,6 +215,9 @@ impl App {
             self.switch_editor(id);
             let mut work = vec![crate::app::update::drain(self)];
             if let Some(document) = self.workspace.active_document() {
+                if let Some(task) = self.wrapping.schedule(document) {
+                    work.push(task);
+                }
                 if let Some(task) = self.analysis.schedule(Some(document)) {
                     work.push(task.map(Message::DocumentAnalyzed));
                 }

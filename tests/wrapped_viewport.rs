@@ -300,6 +300,63 @@ fn appended_loading_reflows_the_last_line_and_maps_new_lines() {
 }
 
 #[test]
+fn streamed_long_lines_keep_tabs_graphemes_and_split_line_endings() {
+    let mut buffer = EditorBuffer::from_text("prefix\n");
+    let folds = FoldModel::default();
+    let mut viewport = ViewportModel::new_wrapped(&buffer, &folds, 37, 4);
+    let first = format!("{}e", "0123456789 ".repeat(6000));
+    let tail = format!("💻\t{}\r", "long word ".repeat(7000));
+    for chunk in [
+        &first[..],
+        "\u{301}\t🇸",
+        "🇬👩\u{200d}",
+        &tail,
+        "\nlast\n",
+        "\rend",
+    ] {
+        buffer.append_text(chunk);
+        viewport.sync_unfolded_wrapped_buffer(&buffer);
+    }
+
+    let fresh = ViewportModel::new_wrapped(&buffer, &folds, 37, 4);
+    assert_eq!(viewport.visible_row_count(), fresh.visible_row_count());
+    let line = buffer.line(1).unwrap();
+    let mut graphemes = line.grapheme_indices(true);
+    let mut byte = 0;
+    let mut visual = 0;
+    for row in viewport.visible_rows() {
+        let segment = viewport.row_segment(row.row, &buffer).unwrap();
+        assert_eq!(fresh.row_segment(row.row, &buffer), Some(segment));
+        assert_eq!(
+            fresh.visible_row_to_document_line(row.row),
+            Some(row.document_line)
+        );
+        if row.document_line != 1 {
+            continue;
+        }
+        assert_eq!(
+            (segment.start_column, segment.start_visual_column),
+            (byte, visual)
+        );
+        while byte < segment.end_column {
+            let (_, grapheme) = graphemes.next().unwrap();
+            byte += grapheme.len();
+            for ch in grapheme.chars() {
+                visual +=
+                    fragile_notepad::editor::layout::visual_width_with_tab_width(ch, visual, 4);
+            }
+        }
+        assert_eq!(
+            (segment.end_column, segment.end_visual_column),
+            (byte, visual)
+        );
+        assert_eq!(segment.is_last, byte == line.len());
+    }
+    assert_eq!(byte, line.len());
+    assert_eq!(viewport.line_count(), 4);
+}
+
+#[test]
 fn append_sync_rebuilds_safely_if_given_folded_or_shorter_input() {
     let buffer = EditorBuffer::from_text("header body\nhidden\ntail");
     let range = FoldRange::new(0, 1);

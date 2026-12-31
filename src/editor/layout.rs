@@ -7,6 +7,8 @@ use iced::Rectangle;
 use unicode_width::UnicodeWidthChar;
 
 pub(super) const GUTTER_RIGHT_MARGIN: f32 = 6.0;
+pub(super) const LONG_LINE_VISIBLE_MARGIN_COLUMNS: usize = 8;
+pub(super) const MAX_MEASURED_LINE_BYTES: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EditorMetrics {
@@ -168,8 +170,10 @@ pub fn hit_test(
         };
     let hidden_indicator_end_x = text_origin_x;
 
-    let segment = viewport.row_segment(visible_row, buffer);
-    let is_first_row = segment.is_none_or(|segment| segment.start_column == 0);
+    let Some(segment) = viewport.row_segment(visible_row, buffer) else {
+        return HitTarget::Outside;
+    };
+    let is_first_row = !segment.is_continuation();
 
     if is_first_row
         && decorations.settings.show_folding_controls
@@ -204,14 +208,28 @@ pub fn hit_test(
     } else {
         layout.scroll.horizontal_px
     };
-    let start_visual_column = segment.map_or(0, |segment| segment.start_visual_column);
+    let start_visual_column = segment.start_visual_column;
     let visual_column = ((x - text_origin_x + horizontal_px) / metrics.character_width)
         .floor()
         .max(0.0) as usize
         + start_visual_column;
-    let text = viewport.display_text(line, buffer);
-    let column = byte_column_for(&text, visual_column, decorations.settings.indent_width)
-        .min(segment.map_or(usize::MAX, |segment| segment.end_column));
+    if viewport.wrap_columns().is_none()
+        && viewport.projection(line).is_none()
+        && let Some((column, _)) =
+            buffer.long_line_columns(line, decorations.settings.indent_width, |columns| {
+                columns.at_visual(visual_column)
+            })
+    {
+        return HitTarget::Text(EditorPosition::new(line, column));
+    }
+    let text = viewport.row_text(line, segment, buffer);
+    let column = segment.start_column
+        + byte_column_for_with_offset(
+            &text,
+            visual_column,
+            decorations.settings.indent_width,
+            start_visual_column,
+        );
     let position =
         buffer.clamp_position(viewport.source_position(EditorPosition::new(line, column)));
 

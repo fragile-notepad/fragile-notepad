@@ -516,6 +516,34 @@ fn reload_from_disk_reuses_active_document_and_chunked_completion() {
 }
 
 #[test]
+fn reload_replaces_wrapped_rows_even_when_line_count_stays_the_same() {
+    let file = TestFile::new(b"new\nshort");
+    let mut app = App::new().0;
+    app.settings.word_wrap = true;
+    let document = app.workspace.active_document_mut().unwrap();
+    document.set_path(file.0.clone());
+    document.defer_analysis = true;
+    document.buffer = EditorBuffer::from_text(format!("{}\nshort", "old ".repeat(9000)));
+    document.refresh_after_text_change();
+    document.set_word_wrap(true);
+    document.mark_clean();
+    assert!(document.viewport.visible_row_count() > 2);
+    let task = app.update(Message::ReloadFromDisk);
+    run_task(&mut app, task);
+    let document = app.workspace.active_document().unwrap();
+    assert_eq!(document.text(), "new\nshort");
+    assert_eq!(document.viewport.visible_row_count(), 2);
+    assert_eq!(
+        document
+            .viewport
+            .row_segment(0, &document.buffer)
+            .unwrap()
+            .end_column,
+        3
+    );
+}
+
+#[test]
 fn failed_load_sets_status_without_leaving_document_indexing() {
     let mut app = App::new().0;
     let (document_id, generation) = app.workspace.insert_loading_file("missing.txt");

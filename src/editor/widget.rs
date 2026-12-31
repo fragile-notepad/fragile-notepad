@@ -305,8 +305,12 @@ where
         };
         let selection_range_lines = if trace_enabled {
             self.selections
-                .projected_lines(self.buffer, self.decorations.settings.indent_width)
-                .into_iter()
+                .ranges()
+                .iter()
+                .filter(|selection| !selection.is_caret() || selection.is_rectangular())
+                .flat_map(|selection| {
+                    selection.projected_lines(self.buffer, self.decorations.settings.indent_width)
+                })
                 .filter(|line| !line.range().is_empty())
                 .count()
         } else {

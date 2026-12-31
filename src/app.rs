@@ -48,6 +48,7 @@ mod subscriptions;
 mod syntax;
 mod update;
 mod windowing;
+mod wrapping;
 
 pub use subscriptions::register_single_instance;
 
@@ -108,6 +109,7 @@ pub struct App {
     lifecycle: lifecycle::Lifecycle,
     settings_persistence: settings::SettingsPersistence,
     analysis: analysis::DocumentAnalysisState,
+    wrapping: wrapping::Wrapping,
     loading_find_scheduled: bool,
     pending_search: Option<search::PendingSearch>,
 }

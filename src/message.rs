@@ -406,6 +406,7 @@ message_catalog! {
         SettingsFlush => Defer,
         RefreshLoadingFind => Defer,
         DocumentAnalyzed(arg0: crate::core::document::DocumentAnalysis) => Defer,
+        WrapFinished(arg0: DocumentId, arg1: Result<crate::core::document::WrapResult, String>) => Defer,
         SyntaxParsed(arg0: u64, arg1: Result<crate::editor::render::SyntaxParseResult, String>) => Defer,
         Shortcut(arg0: ShortcutCommand) => Reject,
         EditorAction(arg0: DocumentId, arg1: EditorAction) => Reject,

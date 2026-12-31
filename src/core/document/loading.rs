@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::line_endings::detect_line_ending_in_chunks;
 use super::{
-    Document, DocumentId, MAX_FULL_DOCUMENT_ANALYSIS_BYTES, SyntaxTokenSource, detect_line_ending,
+    Document, DocumentId, MAX_FULL_DOCUMENT_ANALYSIS_BYTES, SyntaxTokenSource,
     syntax_token_for_path,
 };
 use crate::core::encoding::{DecodedText, TextEncoding};
@@ -177,7 +177,7 @@ impl Document {
         // Invalidate font routing before the new text is measured for wrapping.
         self.revision = self.revision.saturating_add(1);
         if reset {
-            self.buffer = EditorBuffer::from_text(text.to_owned());
+            self.buffer = EditorBuffer::from_text(text);
             self.folds.recompute(Vec::new());
             self.rebuild_viewport();
             self.decorations = DecorationModel::from_folds(
@@ -188,16 +188,14 @@ impl Document {
             );
         } else {
             self.buffer.append_text(text);
+            self.cjk_context.borrow_mut().note_append(
+                self.id.get(),
+                previous_revision,
+                self.revision,
+            );
             let line_count = self.buffer.line_count();
             if self.word_wrap {
-                let context = self.wrap_measurement.map(|_| {
-                    self.cjk_context.borrow_mut().get_or_update_after_append(
-                        &self.buffer,
-                        self.id.get(),
-                        previous_revision,
-                        self.revision,
-                    )
-                });
+                let context = self.wrap_context();
                 self.viewport
                     .sync_unfolded_wrapped_buffer_with_context(&self.buffer, context.as_deref());
             } else {
@@ -226,19 +224,11 @@ impl Document {
             return false;
         }
 
-        let text = &decoded.text;
-        self.buffer = EditorBuffer::from_text(text.to_owned());
-        self.selection = EditorSelection::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0));
-        self.selection_set = SelectionSet::single(self.selection);
-        self.history = EditorHistory::new("");
-        self.metadata_dirty = false;
-        self.is_dirty = false;
-        self.line_ending = detect_line_ending(text);
-        self.encoding = decoded.encoding;
         self.set_had_decoding_errors(decoded.had_errors);
-        self.load_state = DocumentLoadState::Complete;
-        self.index_state = DocumentIndexState::Complete;
-        self.refresh_after_text_change();
+        self.finish_load(
+            decoded.encoding,
+            Some(EditorBuffer::from_text(decoded.text)),
+        );
         true
     }
 
@@ -251,7 +241,32 @@ impl Document {
         if !self.has_active_load(generation) {
             return false;
         }
+        self.finish_load(encoding, None);
+        true
+    }
 
+    /// A reload or a recovered tab replaces every line, even when the
+    /// previous buffer had the same line count.
+    pub(crate) fn complete_buffer_load(
+        &mut self,
+        generation: DocumentLoadGeneration,
+        encoding: TextEncoding,
+        buffer: EditorBuffer,
+    ) -> bool {
+        if !self.has_active_load(generation) {
+            return false;
+        }
+        self.finish_load(encoding, Some(buffer));
+        true
+    }
+
+    fn finish_load(&mut self, encoding: TextEncoding, replacement: Option<EditorBuffer>) {
+        let streamed = replacement.is_none();
+        if let Some(buffer) = replacement {
+            self.buffer = buffer;
+            let start = EditorPosition::new(0, 0);
+            self.set_main_selection(EditorSelection::new(start, start));
+        }
         self.history = EditorHistory::new("");
         self.metadata_dirty = false;
         self.is_dirty = false;
@@ -259,13 +274,13 @@ impl Document {
         self.encoding = encoding;
         self.load_state = DocumentLoadState::Complete;
         self.index_state = DocumentIndexState::Complete;
-        if self.defer_analysis {
-            let last_line = self.buffer.line_count().saturating_sub(1);
-            self.refresh_text_lines(last_line, last_line);
+        if self.defer_analysis && streamed {
+            // Every chunk, including the final partial line, is already mapped.
+            self.analysis_pending = true;
+            self.clamp_scroll();
         } else {
             self.refresh_after_text_change();
         }
-        true
     }
 
     pub fn fail_loading(&mut self, generation: DocumentLoadGeneration) -> bool {

@@ -68,6 +68,7 @@ impl App {
             lifecycle: lifecycle::Lifecycle::default(),
             settings_persistence: settings::SettingsPersistence::default(),
             analysis: analysis::DocumentAnalysisState::default(),
+            wrapping: Default::default(),
             loading_find_scheduled: false,
             pending_search: None,
         };

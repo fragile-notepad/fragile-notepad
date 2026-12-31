@@ -287,6 +287,10 @@ impl SyntaxLineCache {
             })
     }
 
+    pub(super) fn is_enabled(&self) -> bool {
+        self.settings.is_some()
+    }
+
     pub(super) fn spans_for_text(&self, line: usize, text: &str) -> Option<Vec<SyntaxRenderSpan>> {
         let mut displayed = self.displayed.borrow_mut();
         let spans = if let Some(spans) = self.lines.get(line) {

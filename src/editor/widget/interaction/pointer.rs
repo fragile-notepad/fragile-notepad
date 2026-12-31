@@ -7,13 +7,14 @@ use iced::{Font, Point, Rectangle};
 use crate::editor::action::EditorAction;
 use crate::editor::buffer::EditorBuffer;
 use crate::editor::layout::{EditorLayout, HitTarget, hit_visible_row};
-use crate::editor::position::{EditorPosition, EditorSelection, SelectionRange};
-use crate::editor::render::project_folded_selection;
+use crate::editor::position::{EditorPosition, EditorSelection, SelectionRange, SelectionShape};
+use crate::editor::render::{project_folded_selection, selection_plan_from_projected};
 use crate::editor::viewport::ViewportModel;
 
-use super::super::font::{editor_font_runs_for_display_fragment, editor_font_runs_for_fragment};
+use super::super::font::editor_font_runs_for_display_fragment;
 use super::super::line_cache::{
-    LineGeometry, measured_text_hit_target_with_context, measured_virtual_caret_x,
+    LineGeometry, fold_needs_measured_geometry, measured_selection_x_and_width,
+    measured_text_hit_target_with_context,
 };
 use super::super::state::AdvancedEditorState;
 use super::InteractionContext;
@@ -219,142 +220,80 @@ where
         if position.line < range.start.line || position.line > range.end.line {
             return false;
         }
-        if !selection.is_rectangular() {
+        let SelectionShape::Rectangular(rectangular) = selection.shape else {
             return range.start <= position && position < range.end;
-        }
-
-        // Project only the clicked row so a large rectangular selection does
-        // not allocate geometry for the rest of the document on right click.
-        let row = SelectionRange {
-            anchor: EditorPosition::new(position.line, 0),
-            cursor: EditorPosition::new(position.line, 0),
-            ..*selection
-        }
-        .projected_lines(context.buffer, context.decorations.settings.indent_width);
-        let Some(row) = row.first() else {
-            return false;
         };
         let Some((visible_row, owner)) = hit_visible_row(pointer.y, layout, context.viewport)
         else {
             return false;
         };
-        if let Some(projection) = context.viewport.projection(owner) {
-            let Some(segment) = context.viewport.row_segment(visible_row, context.buffer) else {
+        let Some(segment) = context.viewport.row_segment(visible_row, context.buffer) else {
+            return false;
+        };
+        let (segment, layout) = context
+            .viewport
+            .clip_line(owner, segment, context.buffer, layout);
+        let text = context.viewport.row_text(owner, segment, context.buffer);
+        let tab_width = context.decorations.settings.indent_width;
+        let geometry = LineGeometry::new_with_font_runs(
+            &text,
+            layout.metrics,
+            renderer,
+            segment.start_visual_column,
+            tab_width,
+            &editor_font_runs_for_display_fragment(
+                &text,
+                context.cjk_context,
+                owner,
+                segment.start_column,
+                context.viewport,
+            ),
+            fold_needs_measured_geometry(owner, context.viewport, context.decorations),
+        );
+        let contains_pointer = |selected| {
+            let Some(plan) = selection_plan_from_projected(
+                context.decorations,
+                selected,
+                segment,
+                visible_row,
+                layout,
+            ) else {
                 return false;
             };
-            let fragment = &projection.text[segment.start_column..segment.end_column];
-            let geometry = LineGeometry::new_with_font_runs(
-                fragment,
-                layout.metrics,
-                renderer,
-                segment.start_visual_column,
-                context.decorations.settings.indent_width,
-                &editor_font_runs_for_display_fragment(
-                    fragment,
-                    context.cjk_context,
-                    owner,
-                    segment.start_column,
-                    context.viewport,
-                ),
-                true,
+            let (x, width) = measured_selection_x_and_width(
+                &plan.relative_to(segment.start_column),
+                &geometry,
+                layout,
+                context.decorations,
             );
-            // A collapsed fold can combine several source lines in one display
-            // row. Project this source line before comparing measured x offsets.
+            pointer.x >= x && pointer.x < x + width
+        };
+        if let Some(projection) = context.viewport.projection(owner) {
+            // A folded row can show more than one source line. Limit the
+            // rectangle to the source line under the pointer.
             let source_selection = SelectionRange {
                 anchor: EditorPosition::new(position.line, 0),
                 cursor: EditorPosition::new(position.line, 0),
                 ..*selection
             };
-            return project_folded_selection(
+            project_folded_selection(
                 source_selection,
                 owner,
                 context.buffer,
                 projection,
-                context.decorations.settings.indent_width,
+                tab_width,
             )
-            .iter()
-            .any(|selected| {
-                let start = selected.start.column.max(segment.start_column);
-                let end = selected.end.column.min(segment.end_column);
-                if start >= end {
-                    return false;
-                }
-                let start_x = measured_virtual_caret_x(
-                    &geometry,
-                    start - segment.start_column,
-                    None,
-                    layout,
-                    context.decorations,
-                );
-                let end_x = measured_virtual_caret_x(
-                    &geometry,
-                    end - segment.start_column,
-                    None,
-                    layout,
-                    context.decorations,
-                );
-                pointer.x >= start_x.min(end_x) && pointer.x < start_x.max(end_x)
-            });
+            .into_iter()
+            .any(contains_pointer)
+        } else {
+            rectangular
+                .project_line(position.line, context.buffer, tab_width)
+                .is_some_and(contains_pointer)
         }
-        let text = context.buffer.line(position.line).unwrap_or_default();
-        let Some(segment) = hit_visible_row(pointer.y, layout, context.viewport)
-            .and_then(|(visible_row, _)| context.viewport.row_segment(visible_row, context.buffer))
-        else {
-            return false;
-        };
-        let fragment = &text[segment.start_column..segment.end_column];
-        let geometry = LineGeometry::new_with_font_runs(
-            fragment,
-            layout.metrics,
-            renderer,
-            segment.start_visual_column,
-            context.decorations.settings.indent_width,
-            &editor_font_runs_for_fragment(
-                fragment,
-                context.cjk_context,
-                position.line,
-                segment.start_column,
-            ),
-            super::super::line_cache::fold_needs_measured_geometry(
-                position.line,
-                context.viewport,
-                context.decorations,
-            ),
-        );
-        let start_x = measured_virtual_caret_x(
-            &geometry,
-            row.start.column.saturating_sub(segment.start_column),
-            row.start_virtual_column.map(|column| {
-                if segment.is_last {
-                    column
-                } else {
-                    column.min(segment.end_visual_column)
-                }
-            }),
-            layout,
-            context.decorations,
-        );
-        let end_x = measured_virtual_caret_x(
-            &geometry,
-            row.end.column.saturating_sub(segment.start_column),
-            row.end_virtual_column.map(|column| {
-                if segment.is_last {
-                    column
-                } else {
-                    column.min(segment.end_visual_column)
-                }
-            }),
-            layout,
-            context.decorations,
-        );
-
-        pointer.x >= start_x.min(end_x) && pointer.x < start_x.max(end_x)
     })
 }
 
 pub(super) fn last_line_end_position(buffer: &EditorBuffer) -> EditorPosition {
     let line = buffer.line_count().saturating_sub(1);
-    let column = buffer.line(line).map(|text| text.len()).unwrap_or(0);
-
-    buffer.clamp_position(EditorPosition::new(line, column))
+    buffer.clamp_position(EditorPosition::new(line, usize::MAX))
 }

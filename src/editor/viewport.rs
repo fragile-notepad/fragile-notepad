@@ -2,12 +2,19 @@ use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 use super::buffer::EditorBuffer;
 use super::cjk::CjkContext;
-use super::fold::{FoldDelimiter, FoldModel, FoldRange};
+use super::fold::{FoldModel, FoldRange};
 pub use super::fold_projection::{FoldProjection, ProjectionFragment};
-use super::layout::{visual_column_for, visual_width_with_tab_width};
+use super::layout::{
+    EditorLayout, LONG_LINE_VISIBLE_MARGIN_COLUMNS, MAX_MEASURED_LINE_BYTES, visual_column_for,
+    visual_width_with_tab_width,
+};
 use super::position::EditorPosition;
 use super::wrap_measurement::{MeasuredWrapLine, WrapMeasurement};
 use unicode_segmentation::UnicodeSegmentation;
+
+mod deferred;
+pub use deferred::MeasuredRows;
+pub(crate) use deferred::WrapRequest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VisibleRow {
@@ -43,6 +50,8 @@ pub struct ViewportModel {
     wrap_columns: Option<usize>,
     tab_width: usize,
     wrapped_segments: Option<Vec<RowSegment>>,
+    // Indexed by visual row. Only populated when wrapping in two passes.
+    pending_measurement: Vec<bool>,
     collapsed_ranges: Vec<FoldRange>,
     fold_indicator_columns: usize,
     wrap_measurement: Option<WrapMeasurement>,
@@ -87,6 +96,7 @@ impl ViewportModel {
             wrap_columns: None,
             tab_width: tab_width.max(1),
             wrapped_segments: None,
+            pending_measurement: Vec::new(),
             collapsed_ranges: collapsed,
             fold_indicator_columns: 5,
             wrap_measurement: None,
@@ -107,14 +117,7 @@ impl ViewportModel {
             let row = viewport.visible_lines.len();
             viewport.visible_lines.push(line);
             viewport.document_to_visible[line] = Some(row);
-            let end = viewport
-                .collapsed_ranges
-                .partition_point(|range| range.start_line <= line);
-            let range = end
-                .checked_sub(1)
-                .and_then(|index| viewport.collapsed_ranges.get(index))
-                .copied()
-                .filter(|range| range.start_line == line);
+            let range = viewport.collapsed_header(line);
             let mut next_line = range.map_or(line + 1, |range| range.end_line + 1);
             if let Some(projection) =
                 range.and_then(|range| FoldProjection::build(buffer, folds, range))
@@ -157,11 +160,78 @@ impl ViewportModel {
         lines
     }
 
-    pub fn display_text<'a>(&'a self, line: usize, buffer: &EditorBuffer) -> Cow<'a, str> {
+    pub fn display_text<'a>(&'a self, line: usize, buffer: &'a EditorBuffer) -> Cow<'a, str> {
         self.projection(line).map_or_else(
-            || Cow::Owned(buffer.line(line).unwrap_or_default()),
+            || buffer.line_slice(line).map(Cow::from).unwrap_or_default(),
             |projection| Cow::Borrowed(projection.text.as_str()),
         )
+    }
+
+    /// A wrapped row may be only a few bytes of a very long logical line.
+    pub(crate) fn row_text<'a>(
+        &'a self,
+        line: usize,
+        segment: RowSegment,
+        buffer: &'a EditorBuffer,
+    ) -> Cow<'a, str> {
+        let range = segment.start_column..segment.end_column;
+        if let Some(projection) = self.projection(line) {
+            return Cow::Borrowed(&projection.text[range]);
+        }
+        buffer
+            .line_slice(line)
+            .map(|text| text.byte_slice(range).into())
+            .unwrap_or_default()
+    }
+
+    /// Start at the cached tab stop of the containing row when it represents
+    /// the source text directly. Fold placeholders have their own geometry.
+    pub(crate) fn source_visual_column(
+        &self,
+        position: EditorPosition,
+        buffer: &EditorBuffer,
+        tab_width: usize,
+    ) -> usize {
+        if position.column == 0 {
+            return 0;
+        }
+        if self.wrap_columns.is_none()
+            && let Some(visual) = buffer.long_line_columns(position.line, tab_width, |columns| {
+                columns.visual_column(position.column)
+            })
+        {
+            return visual;
+        }
+        let Some(text) = buffer.line_slice(position.line) else {
+            return 0;
+        };
+        let mut start = 0;
+        let mut visual = 0;
+        if tab_width == self.tab_width
+            && !self.projection_owners.contains_key(&position.line)
+            && let Some(segments) = &self.wrapped_segments
+            && let Some(row) = self.position_to_visible_row(position)
+        {
+            let segment = segments[row];
+            if position.column >= segment.end_column {
+                return segment.end_visual_column;
+            }
+            start = segment.start_column;
+            visual = segment.start_visual_column;
+        }
+        for chunk in text.byte_slice(start..).chunks() {
+            visual = super::layout::visual_column_for_with_offset(
+                chunk,
+                position.column - start,
+                tab_width,
+                visual,
+            );
+            start += chunk.len();
+            if start >= position.column {
+                break;
+            }
+        }
+        visual
     }
 
     pub fn display_position(&self, source: EditorPosition) -> Option<EditorPosition> {
@@ -236,6 +306,7 @@ impl ViewportModel {
                 wrap_columns: Some(columns),
                 tab_width: tab_width.max(1),
                 wrapped_segments: Some(Vec::with_capacity(line_count)),
+                pending_measurement: Vec::new(),
                 collapsed_ranges: Vec::new(),
                 fold_indicator_columns,
                 wrap_measurement: measurement,
@@ -243,30 +314,7 @@ impl ViewportModel {
                 projection_owners: HashMap::new(),
             };
 
-            if let Some(first_fallback_line) = buffer.visit_wrapped_ascii_lines(
-                columns,
-                |line, start_column, end_column, is_last| {
-                    if start_column == 0 {
-                        viewport.document_to_visible[line] = Some(viewport.visible_lines.len());
-                    }
-                    viewport
-                        .wrapped_segments
-                        .as_mut()
-                        .expect("wrapped segments")
-                        .push(RowSegment {
-                            start_column,
-                            end_column,
-                            start_visual_column: start_column,
-                            end_visual_column: end_column,
-                            is_last,
-                        });
-                    viewport.visible_lines.push(line);
-                },
-            ) {
-                for line in first_fallback_line..line_count {
-                    viewport.append_wrapped_buffer_line(buffer, line, columns, None, context);
-                }
-            }
+            viewport.append_unfolded(buffer, 0, columns, context);
             return viewport;
         }
 
@@ -275,16 +323,12 @@ impl ViewportModel {
         viewport.wrap_columns = Some(columns);
         viewport.fold_indicator_columns = fold_indicator_columns;
         viewport.wrap_measurement = measurement;
-        viewport.wrapped_segments = Some(Vec::with_capacity(visible_lines.len()));
+        let mut segments = Vec::with_capacity(visible_lines.len());
         viewport.visible_lines = Vec::with_capacity(visible_lines.len());
 
         for line in visible_lines {
-            if let Some(projection) = viewport.projection(line).cloned() {
-                let segments = viewport
-                    .wrapped_segments
-                    .as_mut()
-                    .expect("wrapped segments");
-                viewport.document_to_visible[line] = Some(viewport.visible_lines.len());
+            viewport.document_to_visible[line] = Some(segments.len());
+            if let Some(projection) = viewport.projection(line) {
                 let atomic_ranges = projection
                     .fragments
                     .iter()
@@ -296,7 +340,7 @@ impl ViewportModel {
                     })
                     .collect::<Vec<_>>();
                 append_wrapped_segments_with_measurement(
-                    segments,
+                    &mut segments,
                     &projection.text,
                     columns,
                     tab_width,
@@ -305,13 +349,19 @@ impl ViewportModel {
                     context,
                     &atomic_ranges,
                 );
-                viewport.visible_lines.resize(segments.len(), line);
             } else {
-                let line_columns = viewport.wrapped_line_columns(line, columns);
-                let delimiter = viewport.collapsed_delimiter(line, folds);
-                viewport.append_wrapped_buffer_line(buffer, line, line_columns, delimiter, context);
+                viewport.append_wrapped_buffer_line(
+                    &mut segments,
+                    buffer,
+                    folds,
+                    line,
+                    columns,
+                    context,
+                );
             }
+            viewport.visible_lines.resize(segments.len(), line);
         }
+        viewport.wrapped_segments = Some(segments);
         for (&source, &owner) in &viewport.projection_owners {
             viewport.document_to_visible[source] = viewport.document_to_visible[owner];
         }
@@ -357,14 +407,67 @@ impl ViewportModel {
         }
 
         let line = self.visible_row_to_document_line(visible_row)?;
-        let text = self.display_text(line, buffer);
+        let (end_column, end_visual_column) = if self.projection(line).is_none()
+            && let Some(end) =
+                buffer.long_line_columns(line, self.tab_width, |columns| columns.end())
+        {
+            end
+        } else {
+            let text = self.display_text(line, buffer);
+            (
+                text.len(),
+                visual_column_for(&text, text.len(), self.tab_width),
+            )
+        };
         Some(RowSegment {
             start_column: 0,
-            end_column: text.len(),
+            end_column,
             start_visual_column: 0,
-            end_visual_column: visual_column_for(&text, text.len(), self.tab_width),
+            end_visual_column,
             is_last: true,
         })
+    }
+
+    /// Keep source and tab offsets when clipping long unwrapped rows. Include
+    /// a margin for glyphs crossing the edges of the window.
+    pub(crate) fn clip_line(
+        &self,
+        line: usize,
+        segment: RowSegment,
+        buffer: &EditorBuffer,
+        mut layout: EditorLayout,
+    ) -> (RowSegment, EditorLayout) {
+        if self.wrap_columns.is_some()
+            || segment.end_column <= MAX_MEASURED_LINE_BYTES
+            || self.projection(line).is_some()
+            || self.collapsed_header(line).is_some()
+        {
+            return (segment, layout);
+        }
+        let width = layout.metrics.character_width.max(1.0);
+        let first = (layout.scroll.horizontal_px / width).floor() as usize;
+        let last = ((layout.scroll.horizontal_px + layout.width) / width).ceil() as usize;
+        let clipped = buffer
+            .long_line_columns(line, self.tab_width, |columns| {
+                let (start_column, start_visual_column) =
+                    if first <= LONG_LINE_VISIBLE_MARGIN_COLUMNS {
+                        (0, 0)
+                    } else {
+                        columns.at_visual(first - LONG_LINE_VISIBLE_MARGIN_COLUMNS)
+                    };
+                let (end_column, end_visual_column) =
+                    columns.at_visual(last.saturating_add(LONG_LINE_VISIBLE_MARGIN_COLUMNS));
+                RowSegment {
+                    start_column,
+                    end_column,
+                    start_visual_column,
+                    end_visual_column,
+                    is_last: end_column == segment.end_column,
+                }
+            })
+            .expect("long unwrapped line");
+        layout.scroll.horizontal_px -= clipped.start_visual_column as f32 * width;
+        (clipped, layout)
     }
 
     /// Maps a caret to its screen row. At a wrap boundary, the caret belongs
@@ -460,41 +563,69 @@ impl ViewportModel {
             return true;
         }
 
-        let mut replacement_lines = Vec::new();
-        let mut replacement_segments = Vec::new();
-        let mut replacement_starts = Vec::new();
+        let preview = self.collapsed_ranges.is_empty() && Self::use_column_preview(buffer);
+        let was_preview = !self.pending_measurement.is_empty();
+        if preview != was_preview {
+            return false;
+        }
+        let mut lines = Vec::new();
+        let mut segments = Vec::new();
+        let mut pending = Vec::new();
         for line in first_line..=last_line {
             if self.document_line_to_visible_row(line).is_none() {
                 continue;
             }
-            let Some(text) = buffer.line(line) else {
-                return false;
-            };
-            replacement_starts.push((line, replacement_segments.len()));
-            append_wrapped_segments_with_fold(
-                &mut replacement_segments,
-                &text,
-                self.wrapped_line_columns(line, columns),
-                self.tab_width,
-                line,
-                self.wrap_measurement,
-                context,
-                self.collapsed_delimiter(line, folds),
-            );
-            replacement_lines.resize(replacement_segments.len(), line);
+            if preview {
+                deferred::append_preview(
+                    &mut segments,
+                    &mut pending,
+                    &self.display_text(line, buffer),
+                    columns,
+                    self.tab_width,
+                    (0, 0),
+                );
+            } else {
+                self.append_wrapped_buffer_line(
+                    &mut segments,
+                    buffer,
+                    folds,
+                    line,
+                    columns,
+                    context,
+                );
+            }
+            lines.resize(segments.len(), line);
         }
 
-        let removed_rows = end_row - first_row;
-        let inserted_rows = replacement_segments.len();
+        self.replace_rows(first_row..end_row, lines, segments, pending);
+        true
+    }
+
+    fn replace_rows(
+        &mut self,
+        rows: Range<usize>,
+        lines: Vec<usize>,
+        segments: Vec<RowSegment>,
+        pending: impl IntoIterator<Item = bool>,
+    ) {
+        // A measured fragment can start partway through a line. Only its
+        // first row owns the document-to-screen mapping.
+        let last_line = *lines.last().expect("nonempty row replacement");
+        for (offset, (&line, segment)) in lines.iter().zip(&segments).enumerate() {
+            if !segment.is_continuation() {
+                self.document_to_visible[line] = Some(rows.start + offset);
+            }
+        }
+        if !self.pending_measurement.is_empty() {
+            self.pending_measurement.splice(rows.clone(), pending);
+        }
+        let removed_rows = rows.len();
+        let inserted_rows = segments.len();
         self.wrapped_segments
             .as_mut()
             .expect("wrapped viewport segments")
-            .splice(first_row..end_row, replacement_segments);
-        self.visible_lines
-            .splice(first_row..end_row, replacement_lines);
-        for (line, offset) in replacement_starts {
-            self.document_to_visible[line] = Some(first_row + offset);
-        }
+            .splice(rows.clone(), segments);
+        self.visible_lines.splice(rows, lines);
         if inserted_rows != removed_rows {
             for row in self.document_to_visible[last_line + 1..]
                 .iter_mut()
@@ -503,8 +634,6 @@ impl ViewportModel {
                 *row = *row - removed_rows + inserted_rows;
             }
         }
-
-        true
     }
 
     /// Synchronizes an unfolded viewport after text has only been appended.
@@ -528,6 +657,7 @@ impl ViewportModel {
             self.line_count = line_count;
             self.wrap_columns = None;
             self.wrapped_segments = None;
+            self.pending_measurement.clear();
             self.collapsed_ranges.clear();
             self.fold_indicator_columns = 5;
             self.wrap_measurement = None;
@@ -576,159 +706,62 @@ impl ViewportModel {
         }
 
         let first_line = self.line_count.saturating_sub(1);
-        let first_row = self.document_line_to_visible_row(first_line).unwrap_or(0);
-        self.visible_lines.truncate(first_row);
-        if let Some(segments) = &mut self.wrapped_segments {
-            segments.truncate(first_row);
-        }
-        self.line_count = buffer.line_count();
-        self.document_to_visible.resize(self.line_count, None);
-
-        for line in first_line..self.line_count {
-            self.append_wrapped_buffer_line(buffer, line, columns, None, context);
-        }
+        self.append_unfolded(buffer, first_line, columns, context);
     }
 
     fn append_wrapped_buffer_line(
-        &mut self,
+        &self,
+        segments: &mut Vec<RowSegment>,
         buffer: &EditorBuffer,
+        folds: &FoldModel,
         line: usize,
         columns: usize,
-        delimiter: Option<FoldDelimiter>,
         context: Option<&CjkContext>,
     ) {
-        let Some(segments) = &mut self.wrapped_segments else {
-            return;
+        let text = self.display_text(line, buffer);
+        let fold = self.collapsed_header(line);
+        // Leave space for the fold badge and keep trailing whitespace on
+        // the row containing its opening delimiter.
+        let columns = if fold.is_some() {
+            columns.saturating_sub(self.fold_indicator_columns).max(1)
+        } else {
+            columns
         };
-
-        self.document_to_visible[line] = Some(self.visible_lines.len());
-        append_wrapped_buffer_line(
+        let wrapped_text = fold
+            .and_then(|range| folds.delimiter(range))
+            .filter(|delimiter| {
+                text.get(delimiter.opening_column..)
+                    .and_then(|tail| tail.strip_prefix(delimiter.opening))
+                    .is_some_and(|tail| tail.trim().is_empty())
+            })
+            .map_or(text.as_ref(), |delimiter| {
+                &text[..delimiter.opening_column + delimiter.opening.len_utf8()]
+            });
+        append_wrapped_segments_with_measurement(
             segments,
-            buffer,
-            line,
+            wrapped_text,
             columns,
             self.tab_width,
+            line,
             self.wrap_measurement,
             context,
-            delimiter,
+            &[],
         );
-        self.visible_lines.resize(segments.len(), line);
+        if wrapped_text.len() < text.len() {
+            let last = segments.last_mut().expect("wrapped terminal opener");
+            last.end_column = text.len();
+            last.end_visual_column = visual_column_for(&text, text.len(), self.tab_width);
+        }
     }
 
-    fn collapsed_delimiter(&self, line: usize, folds: &FoldModel) -> Option<FoldDelimiter> {
+    fn collapsed_header(&self, line: usize) -> Option<FoldRange> {
         let end = self
             .collapsed_ranges
             .partition_point(|range| range.start_line <= line);
-        self.collapsed_ranges
-            .get(end.checked_sub(1)?)
+        self.collapsed_ranges[..end]
+            .last()
+            .copied()
             .filter(|range| range.start_line == line)
-            .and_then(|range| folds.delimiter(*range))
-    }
-
-    fn wrapped_line_columns(&self, line: usize, columns: usize) -> usize {
-        // A collapsed header ends with an interactive fold placeholder. Reserve
-        // its width during reflow so it stays inside the text viewport.
-        if !self.projections.contains_key(&line)
-            && self
-                .collapsed_ranges
-                .binary_search_by_key(&line, |range| range.start_line)
-                .is_ok()
-        {
-            columns.saturating_sub(self.fold_indicator_columns).max(1)
-        } else {
-            columns.max(1)
-        }
-    }
-}
-
-fn append_wrapped_buffer_line(
-    segments: &mut Vec<RowSegment>,
-    buffer: &EditorBuffer,
-    line: usize,
-    columns: usize,
-    tab_width: usize,
-    measurement: Option<WrapMeasurement>,
-    context: Option<&CjkContext>,
-    delimiter: Option<FoldDelimiter>,
-) {
-    let Some(text) = buffer.line_slice(line) else {
-        return;
-    };
-    if delimiter.is_none() && append_ascii_short_line(segments, &text, columns) {
-        return;
-    }
-    append_wrapped_segments_with_fold(
-        segments,
-        &text.to_string(),
-        columns,
-        tab_width,
-        line,
-        measurement,
-        context,
-        delimiter,
-    );
-}
-
-fn append_ascii_short_line(
-    segments: &mut Vec<RowSegment>,
-    text: &ropey::RopeSlice<'_>,
-    columns: usize,
-) -> bool {
-    let byte_len = text.len_bytes();
-    if byte_len > columns
-        || !text.chunks().all(|chunk| {
-            chunk
-                .bytes()
-                .all(|byte| byte == b' ' || (b'!'..=b'~').contains(&byte))
-        })
-    {
-        return false;
-    }
-
-    segments.push(RowSegment {
-        start_column: 0,
-        end_column: byte_len,
-        start_visual_column: 0,
-        end_visual_column: byte_len,
-        is_last: true,
-    });
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_wrapped_segments_with_fold(
-    segments: &mut Vec<RowSegment>,
-    text: &str,
-    columns: usize,
-    tab_width: usize,
-    line: usize,
-    measurement: Option<WrapMeasurement>,
-    context: Option<&CjkContext>,
-    delimiter: Option<FoldDelimiter>,
-) {
-    let wrapped_text = delimiter
-        .filter(|delimiter| {
-            text.get(delimiter.opening_column..)
-                .and_then(|tail| tail.strip_prefix(delimiter.opening))
-                .is_some_and(|tail| tail.trim().is_empty())
-        })
-        .map_or(text, |delimiter| {
-            &text[..delimiter.opening_column + delimiter.opening.len_utf8()]
-        });
-    append_wrapped_segments_with_measurement(
-        segments,
-        wrapped_text,
-        columns,
-        tab_width,
-        line,
-        measurement,
-        context,
-        &[],
-    );
-    if wrapped_text.len() < text.len() {
-        let last = segments.last_mut().expect("wrapped terminal opener");
-        last.end_column = text.len();
-        last.end_visual_column = visual_column_for(text, text.len(), tab_width);
     }
 }
 
@@ -743,11 +776,56 @@ fn append_wrapped_segments_with_measurement(
     context: Option<&CjkContext>,
     atomic_ranges: &[Range<usize>],
 ) {
+    if text.len() <= columns && text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        segments.push(RowSegment {
+            start_column: 0,
+            end_column: text.len(),
+            start_visual_column: 0,
+            end_visual_column: text.len(),
+            is_last: true,
+        });
+        return;
+    }
     let Some(measurement) = measurement.filter(|_| !text.is_ascii()) else {
         append_wrapped_segments_atomic(segments, text, columns, tab_width, atomic_ranges);
         return;
     };
-    let measured = MeasuredWrapLine::new(text, tab_width, line, context, measurement);
+    append_measured_segments(
+        segments,
+        text,
+        columns,
+        tab_width,
+        line,
+        measurement,
+        context,
+        atomic_ranges,
+        0,
+        0,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_measured_segments(
+    segments: &mut Vec<RowSegment>,
+    text: &str,
+    columns: usize,
+    tab_width: usize,
+    line: usize,
+    measurement: WrapMeasurement,
+    context: Option<&CjkContext>,
+    atomic_ranges: &[Range<usize>],
+    source_offset: usize,
+    start_visual: usize,
+) {
+    let measured = MeasuredWrapLine::from_fragment(
+        text,
+        tab_width,
+        line,
+        context,
+        measurement,
+        source_offset,
+        start_visual,
+    );
     let measured_widths = measured.grapheme_widths();
     let mut widths = Vec::with_capacity(measured_widths.len());
     let mut unit_width = 0.0;
@@ -757,8 +835,8 @@ fn append_wrapped_segments_with_measurement(
         .peekable();
     // Keep source byte positions and logical tab columns independent of pixel
     // advances. Every consumer continues to use this same fragment map.
-    let mut boundaries = vec![(0usize, 0usize, false)];
-    let mut visual_column = 0usize;
+    let mut boundaries = vec![(0usize, start_visual, false)];
+    let mut visual_column = start_visual;
     let mut atomic_index = 0;
     for (index, (column, grapheme)) in text.grapheme_indices(true).enumerate() {
         for ch in grapheme.chars() {
@@ -834,12 +912,12 @@ fn append_wrapped_segments_with_measurement(
             }
         };
         let mut end = preferred_break(fit);
-        while end > start + 1 && width(end) > limit + 0.01 {
+        while end != fit && end > start + 1 && width(end) > limit + 0.01 {
             end = preferred_break(end - 1);
         }
         segments.push(RowSegment {
-            start_column: boundaries[start].0,
-            end_column: boundaries[end].0,
+            start_column: source_offset + boundaries[start].0,
+            end_column: source_offset + boundaries[end].0,
             start_visual_column: boundaries[start].1,
             end_visual_column: boundaries[end].1,
             is_last: end == final_boundary,

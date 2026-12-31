@@ -83,6 +83,11 @@ impl App {
             ApplicationMessage::SettingsFlush => self.flush_settings(),
             ApplicationMessage::RefreshLoadingFind => self.refresh_loading_find(),
             ApplicationMessage::DocumentAnalyzed(result) => self.complete_document_analysis(result),
+            ApplicationMessage::WrapFinished(document, result) => {
+                self.wrapping
+                    .complete(&mut self.workspace, document, result);
+                Task::none()
+            }
             ApplicationMessage::None => Task::none(),
             ApplicationMessage::SingleInstanceShowRequested(request) => {
                 self.show_main_window(request)

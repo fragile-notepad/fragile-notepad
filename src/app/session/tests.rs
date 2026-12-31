@@ -752,6 +752,8 @@ fn preserves_inactive_unsaved_tabs_and_recovers_exact_text_on_selection() {
     let _ = app.update(Message::TabSelected(id));
     let document = app.workspace.document(id).unwrap();
     assert_eq!(document.text(), "one\r\n二\r\n");
+    assert_eq!(document.viewport.document_line_to_visible_row(2), Some(2));
+    assert_eq!(document.decorations.line_decorations.len(), 3);
     assert!(document.is_dirty);
     assert_eq!(document.encoding, TextEncoding::Utf16LeBom);
     assert_eq!(document.main_selection().cursor, EditorPosition::new(1, 3));

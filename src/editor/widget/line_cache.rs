@@ -7,8 +7,8 @@ use crate::editor::buffer::EditorBuffer;
 use crate::editor::cjk::{CjkContext, CjkLanguage};
 use crate::editor::decoration::DecorationModel;
 use crate::editor::layout::{
-    EditorLayout, EditorMetrics, HitTarget, byte_column_for_with_offset, hit_visible_row, row_y,
-    scrolled_text_origin_x, visual_column_for_with_offset,
+    EditorLayout, EditorMetrics, HitTarget, MAX_MEASURED_LINE_BYTES, byte_column_for_with_offset,
+    hit_visible_row, row_y, scrolled_text_origin_x, visual_column_for_with_offset,
 };
 use crate::editor::position::EditorPosition;
 use crate::editor::render::{
@@ -26,7 +26,6 @@ use super::font::{
 };
 
 const LINE_GEOMETRY_CACHE_MINIMUM: usize = 256;
-const MAX_MEASURED_LINE_BYTES: usize = 4 * 1024;
 
 #[derive(Debug)]
 pub(super) struct LineGeometryCache<Paragraph> {
@@ -215,8 +214,9 @@ where
         layout.scroll.horizontal_px = 0.0;
     }
 
-    let line_text = viewport.display_text(line, buffer);
-    let fragment = &line_text[segment.start_column..segment.end_column];
+    let (segment, layout) = viewport.clip_line(line, segment, buffer, layout);
+    let text = viewport.row_text(line, segment, buffer);
+    let fragment = text.as_ref();
     let text_x = scrolled_text_origin_x(layout, decorations);
     let x = (position.x - text_x).max(0.0);
     let column = segment.start_column
@@ -364,21 +364,36 @@ where
         })
         .or_else(|| viewport.position_to_visible_row(position))
         .unwrap_or(layout.scroll.first_visible_row);
-    let line = viewport.display_text(display_position.line, buffer);
-    let (start, end, visual_offset) = viewport
-        .row_segment(visible_row, buffer)
-        .filter(|_| {
-            viewport.visible_row_to_document_line(visible_row) == Some(display_position.line)
-        })
-        .map(|segment| {
-            (
-                segment.start_column,
-                segment.end_column,
-                segment.start_visual_column,
-            )
-        })
-        .unwrap_or((0, line.len(), 0));
-    let fragment = &line[start.min(line.len())..end.min(line.len())];
+    let segment = viewport.row_segment(visible_row, buffer).filter(|_| {
+        viewport.visible_row_to_document_line(visible_row) == Some(display_position.line)
+    });
+    let (start, visual_offset, text, layout) = if let Some(segment) = segment {
+        let (segment, row_layout) =
+            viewport.clip_line(display_position.line, segment, buffer, layout);
+        if !(segment.start_column..=segment.end_column).contains(&display_position.column) {
+            let visual =
+                viewport.source_visual_column(position, buffer, decorations.settings.indent_width);
+            return Point::new(
+                scrolled_text_origin_x(layout, decorations)
+                    + visual as f32 * layout.metrics.character_width,
+                row_y(visible_row, layout),
+            );
+        }
+        (
+            segment.start_column,
+            segment.start_visual_column,
+            viewport.row_text(display_position.line, segment, buffer),
+            row_layout,
+        )
+    } else {
+        (
+            0,
+            0,
+            viewport.display_text(display_position.line, buffer),
+            layout,
+        )
+    };
+    let fragment = text.as_ref();
     let fonts = editor_font_runs_for_display_fragment(
         fragment,
         context,
@@ -466,12 +481,21 @@ where
         let Some(line) = viewport.visible_row_to_document_line(row) else {
             break;
         };
-        let text = viewport.display_text(line, buffer);
         let projected = viewport.projection(line).is_some();
         let fold = decorations
             .line_decorations
             .get(line)
             .filter(|decoration| decoration.is_fold_collapsed && !projected);
+        if !projected
+            && fold.is_none()
+            && let Some((_, visual)) =
+                buffer.long_line_columns(line, tab_width, |columns| columns.end())
+        {
+            longest =
+                longest.max(visual as f32 * metrics.character_width + eol_width + caret_space);
+            continue;
+        }
+        let text = viewport.display_text(line, buffer);
         let delimiter = fold
             .and_then(|decoration| decoration.fold_delimiter)
             .and_then(|delimiter| fold_delimiter_for_fragment(delimiter, 0, &text));
@@ -1037,6 +1061,76 @@ mod tests {
     use crate::editor::decoration::DecorationSettings;
     use crate::editor::fold::FoldModel;
     use crate::editor::layout::ScrollOffset;
+
+    #[test]
+    fn horizontally_scrolled_long_line_keeps_source_offsets_and_hit_targets() {
+        use crate::editor::{
+            EditorSelection, SelectionSet, SyntaxLineCache,
+            build_render_plan_for_selection_set_with_cache,
+        };
+        let _guard = crate::font_system_test_guard();
+        let prefix = "字\t".repeat(20_000);
+        let buffer = EditorBuffer::from_text(format!(
+            "{prefix}{}here{}",
+            "x".repeat(32),
+            "z".repeat(8192)
+        ));
+        let folds = FoldModel::default();
+        let viewport = ViewportModel::new_with_buffer(&buffer, &folds, 4);
+        let decorations =
+            DecorationModel::from_folds(DecorationSettings::default(), 1, &folds, vec![]);
+        let metrics = EditorMetrics::default();
+        let mut layout = EditorLayout::new(metrics, ScrollOffset::ZERO, 480.0, 120.0);
+        layout.scroll.horizontal_px = 80_024.0 * metrics.character_width;
+        let target = EditorPosition::new(0, prefix.len() + 32);
+        let render = |end| {
+            build_render_plan_for_selection_set_with_cache(
+                &buffer,
+                &viewport,
+                &decorations,
+                SelectionSet::single(EditorSelection::new(target, end)),
+                layout,
+                &SyntaxLineCache::default(),
+            )
+        };
+        let plan = render(target);
+        let row = &plan.rows[0];
+        assert_eq!(row.line_number, Some(1));
+        assert!(row.text.len() < 128);
+        let local = row.text.find("here").unwrap();
+        assert_eq!(row.start_column + local, target.column);
+        let x = metrics.text_origin_x(&decorations) + 8.0 * metrics.character_width;
+        assert_eq!(row.text_x + local as f32 * metrics.character_width, x);
+        assert_eq!(plan.caret.unwrap().x, x);
+        let point =
+            measured_position_point(&buffer, &viewport, &decorations, layout, target, None, &());
+        assert_eq!(point.x, x);
+        assert_eq!(
+            measured_text_hit_target(point, layout, &buffer, &viewport, &decorations, &()),
+            HitTarget::Text(target)
+        );
+        assert_eq!(
+            crate::editor::layout::hit_test(x, point.y, layout, &buffer, &viewport, &decorations),
+            HitTarget::Text(target)
+        );
+        let selected = render(EditorPosition::new(0, target.column + 4));
+        assert_eq!(selected.selections[0].x, x);
+        assert_eq!(selected.selections[0].width, 4.0 * metrics.character_width);
+        let rectangular = build_render_plan_for_selection_set_with_cache(
+            &buffer,
+            &viewport,
+            &decorations,
+            SelectionSet::rectangular(
+                target,
+                EditorPosition::new(0, target.column + 4),
+                80_032,
+                80_036,
+            ),
+            layout,
+            &SyntaxLineCache::default(),
+        );
+        assert_eq!(rectangular.selections, selected.selections);
+    }
 
     #[test]
     fn horizontal_limit_uses_visible_rows_and_reuses_their_geometry() {

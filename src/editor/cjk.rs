@@ -94,8 +94,9 @@ impl CjkContext {
         }
 
         let mut context = Self::from_sample(&sample);
+        // The byte limit can fall inside a multibyte character.
         context.append_stable =
-            sample.len() == MAX_CONTEXT_BYTES || context.lines.len() == MAX_CONTEXT_LINES;
+            buffer.len_bytes() >= MAX_CONTEXT_BYTES || buffer.line_count() > MAX_CONTEXT_LINES;
         context
     }
 
@@ -188,21 +189,12 @@ impl CjkContextCache {
         Arc::clone(&self.context)
     }
 
-    /// Reuses the cached context when an append leaves its bounded sample
-    /// unchanged. Call this only for append-only revisions. Other changes
-    /// should use `get_or_update` so the context is rebuilt.
-    pub fn get_or_update_after_append(
-        &mut self,
-        buffer: &EditorBuffer,
-        document_key: u64,
-        previous_revision: u64,
-        revision: u64,
-    ) -> Arc<CjkContext> {
+    /// Carry a complete sample across appends without scanning text until a
+    /// view or a measured row actually needs it.
+    pub(crate) fn note_append(&mut self, document_key: u64, previous_revision: u64, revision: u64) {
         if self.key == Some((document_key, previous_revision)) && self.context.append_stable {
             self.key = Some((document_key, revision));
-            return Arc::clone(&self.context);
         }
-        self.get_or_update(buffer, document_key, revision)
     }
 }
 

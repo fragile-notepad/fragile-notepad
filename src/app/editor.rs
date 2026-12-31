@@ -111,9 +111,6 @@ impl App {
         }
 
         self.apply_editor_action(document_id, action, None);
-        if let Some(document) = self.workspace.document_mut(document_id) {
-            document.finish_session_scroll_restore();
-        }
         Task::none()
     }
 
@@ -300,7 +297,7 @@ impl App {
                 font_size_milli,
                 hint_factor_milli,
             } => {
-                document.update_viewport_geometry_with_typography(
+                document.request_viewport_geometry(
                     visible_rows,
                     text_width as f32,
                     character_width_milli as f32 / 1000.0,

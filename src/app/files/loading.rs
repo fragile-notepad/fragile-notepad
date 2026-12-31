@@ -280,13 +280,16 @@ impl App {
                     return Task::none();
                 }
                 // Only publish a reload after every chunk has arrived successfully.
-                if let Some(staged) = self.files.pending_reloads.remove(&finished.document_id) {
-                    document.set_selection_set(staged.selection_set().clone());
-                    document.buffer = staged.buffer;
-                }
+                let staged = self.files.pending_reloads.remove(&finished.document_id);
 
                 let completed = if let Some(contents) = finished.fallback_contents {
                     document.complete_loading(finished.generation, contents.as_ref().clone())
+                } else if let Some(staged) = staged {
+                    document.complete_buffer_load(
+                        finished.generation,
+                        finished.encoding,
+                        staged.buffer,
+                    )
                 } else {
                     document.complete_streaming_load(finished.generation, finished.encoding)
                 };

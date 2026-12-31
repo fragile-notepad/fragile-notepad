@@ -1,10 +1,53 @@
 //! Wrapping, scrolling, and caret placement using source positions as scroll anchors.
 
 use super::Document;
+use crate::editor::cjk::CjkContext;
+use crate::editor::viewport::{MeasuredRows, WrapRequest};
 use crate::editor::wrap_measurement::WrapMeasurement;
-use crate::editor::{EditorPosition, ViewportModel};
+use crate::editor::{EditorBuffer, EditorPosition, FoldModel, ViewportModel};
+use std::sync::Arc;
 
 const DEFAULT_REVEAL_CONTEXT_ROWS: usize = 3;
+
+pub(crate) enum WrapWork {
+    Resize {
+        buffer: EditorBuffer,
+        columns: usize,
+        tab_width: usize,
+        fold_columns: usize,
+        measurement: Option<WrapMeasurement>,
+    },
+    Measure(WrapRequest, Arc<CjkContext>),
+}
+
+#[derive(Debug, Clone)]
+pub enum WrapResult {
+    Resized(Arc<ViewportModel>),
+    Measured(MeasuredRows),
+}
+
+impl WrapWork {
+    pub(crate) fn run(self) -> WrapResult {
+        match self {
+            Self::Resize {
+                buffer,
+                columns,
+                tab_width,
+                fold_columns,
+                measurement,
+            } => WrapResult::Resized(Arc::new(ViewportModel::new_wrapped_with_measurement(
+                &buffer,
+                &FoldModel::default(),
+                columns,
+                tab_width,
+                fold_columns,
+                measurement,
+                None,
+            ))),
+            Self::Measure(request, context) => WrapResult::Measured(request.measure(&context)),
+        }
+    }
+}
 
 impl Document {
     pub(super) fn clamp_scroll(&mut self) {
@@ -55,6 +98,17 @@ impl Document {
         }
     }
 
+    fn caret_display_column(&self, cursor: EditorPosition) -> usize {
+        let tab_width = self.decorations.settings.indent_width;
+        let display = self.viewport.display_position(cursor).unwrap_or(cursor);
+        if let Some(projection) = self.viewport.projection(display.line) {
+            crate::editor::layout::visual_column_for(&projection.text, display.column, tab_width)
+        } else {
+            self.viewport
+                .source_visual_column(cursor, &self.buffer, tab_width)
+        }
+    }
+
     fn caret_is_in_view(&self) -> bool {
         if !self.caret_visible_row().is_some_and(|row| {
             row >= self.scroll.first_visible_row
@@ -70,13 +124,7 @@ impl Document {
             return true;
         }
         let cursor = self.buffer.clamp_position(self.main_selection().cursor);
-        let display = self.viewport.display_position(cursor).unwrap_or(cursor);
-        let line = self.viewport.display_text(display.line, &self.buffer);
-        let column = crate::editor::layout::visual_column_for(
-            &line,
-            display.column,
-            self.decorations.settings.indent_width,
-        );
+        let column = self.caret_display_column(cursor);
         let x = column as f32 * self.viewport_character_width.max(1.0);
         x >= self.scroll.horizontal_px
             && x < self.scroll.horizontal_px + self.viewport_text_width.max(1.0)
@@ -88,24 +136,38 @@ impl Document {
         text_width: f32,
         character_width: f32,
     ) {
+        self.set_geometry(visible_rows, text_width, character_width, false);
+    }
+
+    fn set_geometry(
+        &mut self,
+        visible_rows: usize,
+        text_width: f32,
+        character_width: f32,
+        background: bool,
+    ) {
         let caret_was_visible = self.caret_is_in_view();
         let previous_visible_rows = self.viewport_visible_rows;
         self.viewport_visible_rows = visible_rows.max(1);
         self.viewport_text_width = text_width.max(1.0);
         self.viewport_character_width = character_width.max(1.0);
-        // Minimized windows can report only a few text columns. Rebuilding a
-        // whole-document wrap map at that size can multiply every line's rows.
-        // The restored geometry will rebuild the map before the editor is shown.
-        let minimized_size = self.viewport_visible_rows <= 1
-            && self.viewport_text_width <= self.viewport_character_width * 8.0;
-        if self.word_wrap
-            && !minimized_size
-            && (self.viewport.wrap_columns() != Some(self.wrap_columns())
-                || self.viewport.fold_indicator_columns() != self.wrap_fold_indicator_columns()
-                || self.viewport.wrap_measurement() != self.wrap_measurement)
-        {
+        if self.needs_reflow(
+            visible_rows,
+            text_width,
+            character_width,
+            self.wrap_measurement,
+        ) {
             self.preferred_vertical_column = None;
-            self.rebuild_viewport();
+            if background && self.uses_wrap_preview() {
+                self.wrap_resize_pending = true;
+                self.wrap_layout = Arc::new(());
+            } else {
+                self.rebuild_viewport();
+            }
+        } else if self.wrap_resize_pending {
+            // The window returned to the current width before the worker finished.
+            self.wrap_resize_pending = false;
+            self.wrap_layout = Arc::new(());
         }
         if caret_was_visible
             && (self.word_wrap || self.viewport_visible_rows < previous_visible_rows)
@@ -129,6 +191,23 @@ impl Document {
             hint_factor,
         ));
         self.update_viewport_geometry(visible_rows, text_width, character_width);
+    }
+
+    /// Keep the old rows usable while the window's new width is applied.
+    pub(crate) fn request_viewport_geometry(
+        &mut self,
+        visible_rows: usize,
+        text_width: f32,
+        character_width: f32,
+        font_size: f32,
+        hint_factor: Option<f32>,
+    ) {
+        self.wrap_measurement = Some(WrapMeasurement::new(
+            character_width,
+            font_size,
+            hint_factor,
+        ));
+        self.set_geometry(visible_rows, text_width, character_width, true);
     }
 
     fn wrap_columns(&self) -> usize {
@@ -169,24 +248,37 @@ impl Document {
         font_size: f32,
         hint_factor: Option<f32>,
     ) -> bool {
-        let text_width = text_width.max(1.0);
-        let character_width = character_width.max(1.0);
-        let visible_rows = visible_rows.max(1);
-        let minimized_size = visible_rows <= 1 && text_width <= character_width * 8.0;
         self.viewport_geometry_initialized
-            && self.word_wrap
-            && !minimized_size
             && self.viewport.wrap_columns().is_some()
+            && self.needs_reflow(
+                visible_rows,
+                text_width,
+                character_width,
+                Some(WrapMeasurement::new(
+                    character_width,
+                    font_size,
+                    hint_factor,
+                )),
+            )
+    }
+
+    fn needs_reflow(
+        &self,
+        visible_rows: usize,
+        text_width: f32,
+        character_width: f32,
+        measurement: Option<WrapMeasurement>,
+    ) -> bool {
+        // A minimized window can report only a few columns. Wait for the
+        // restored width before rebuilding the entire document at that size.
+        let minimized = visible_rows <= 1 && text_width.max(1.0) <= character_width.max(1.0) * 8.0;
+        self.word_wrap
+            && !minimized
             && (self.viewport.wrap_columns()
                 != Some(self.wrap_columns_for(text_width, character_width))
                 || self.viewport.fold_indicator_columns()
                     != self.wrap_fold_indicator_columns_for(character_width)
-                || self.wrap_measurement
-                    != Some(WrapMeasurement::new(
-                        character_width,
-                        font_size,
-                        hint_factor,
-                    )))
+                || self.viewport.wrap_measurement() != measurement)
     }
 
     pub(crate) fn next_viewport_geometry_request(&mut self) -> u64 {
@@ -264,7 +356,7 @@ impl Document {
 
     pub(super) fn refresh_wrapped_lines(&mut self, first: usize, last: usize) {
         let top_position = self.viewport_top_position();
-        let context = self.wrap_measurement.map(|_| self.cjk_context());
+        let context = self.wrap_context();
         if self.viewport.reflow_wrapped_lines_with_context(
             &self.buffer,
             &self.folds,
@@ -280,8 +372,10 @@ impl Document {
 
     pub(super) fn rebuild_viewport(&mut self) {
         let top_position = self.viewport_top_position();
+        self.wrap_resize_pending = false;
+        self.wrap_layout = Arc::new(());
         self.viewport = if self.word_wrap {
-            let context = self.wrap_measurement.map(|_| self.cjk_context());
+            let context = self.wrap_context();
             ViewportModel::new_wrapped_with_measurement(
                 &self.buffer,
                 &self.folds,
@@ -299,6 +393,78 @@ impl Document {
             )
         };
         self.restore_viewport_top(top_position);
+    }
+
+    fn uses_wrap_preview(&self) -> bool {
+        ViewportModel::use_column_preview(&self.buffer)
+            && self.folds.collapsed_ranges().next().is_none()
+    }
+
+    pub(super) fn wrap_context(&self) -> Option<Arc<CjkContext>> {
+        self.wrap_measurement
+            .filter(|_| !self.uses_wrap_preview())
+            .map(|_| self.cjk_context())
+    }
+
+    pub(crate) fn wrap_work(&self) -> Option<WrapWork> {
+        if !self.has_complete_text_index() {
+            return None;
+        }
+        if self.wrap_resize_pending {
+            return Some(WrapWork::Resize {
+                buffer: self.buffer.clone(),
+                columns: self.wrap_columns(),
+                tab_width: self.decorations.settings.indent_width,
+                fold_columns: self.wrap_fold_indicator_columns(),
+                measurement: self.wrap_measurement,
+            });
+        }
+        let request = self.viewport.wrap_request(
+            &self.buffer,
+            self.scroll.first_visible_row,
+            self.viewport_visible_rows,
+        )?;
+        Some(WrapWork::Measure(request, self.cjk_context()))
+    }
+
+    pub(crate) fn apply_wrap_result(&mut self, result: WrapResult) {
+        let top = self.viewport_top_position();
+        let reveal = self.caret_is_in_view();
+        // A click or End can leave the caret on the upstream side of a break
+        // while the worker is still measuring nearby text.
+        let mut upstream = std::mem::take(&mut self.caret_row_affinities);
+        upstream.retain(|(position, row)| {
+            self.viewport.position_to_visible_row(*position) == row.checked_add(1)
+        });
+        match result {
+            WrapResult::Resized(viewport) => {
+                self.viewport = Arc::unwrap_or_clone(viewport);
+                self.wrap_resize_pending = false;
+            }
+            WrapResult::Measured(rows) => self.viewport.apply_measured_rows(rows),
+        }
+        self.restore_viewport_top(top);
+        for (position, _) in upstream {
+            if let Some(row) = self.viewport.position_to_visible_row(position)
+                && self
+                    .viewport
+                    .row_segment(row, &self.buffer)
+                    .is_some_and(|s| s.is_continuation() && s.start_column == position.column)
+            {
+                self.caret_row_affinities.push((position, row - 1));
+            }
+        }
+        if reveal {
+            self.ensure_caret_visible();
+        }
+    }
+
+    pub(crate) fn wrap_worker_failed(&mut self) {
+        if self.wrap_resize_pending {
+            self.rebuild_viewport();
+        } else {
+            self.viewport.stop_measuring();
+        }
     }
 
     // Hidden anchors move to the header of their enclosing collapsed fold.
@@ -395,13 +561,7 @@ impl Document {
             self.scroll.horizontal_px = 0.0;
             return;
         }
-        let display = self.viewport.display_position(cursor).unwrap_or(cursor);
-        let line = self.viewport.display_text(display.line, &self.buffer);
-        let column = crate::editor::layout::visual_column_for(
-            &line,
-            display.column,
-            self.decorations.settings.indent_width,
-        );
+        let column = self.caret_display_column(cursor);
         let char_width = self.viewport_character_width.max(1.0);
         let x = column as f32 * char_width;
         let width = self.viewport_text_width.max(char_width);

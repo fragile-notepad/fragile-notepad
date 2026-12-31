@@ -5,10 +5,11 @@ use crate::editor::cjk::CjkContext;
 use crate::editor::decoration::DecorationModel;
 use crate::editor::fold_projection::ProjectionFragment;
 use crate::editor::layout::{
-    EditorLayout, EditorMetrics, scrolled_text_origin_x, text_area_bounds,
+    EditorLayout, EditorMetrics, LONG_LINE_VISIBLE_MARGIN_COLUMNS, scrolled_text_origin_x,
+    text_area_bounds,
 };
 use crate::editor::render::{
-    RenderPlan, line_number_left_x, text_baseline_offset, visible_marker_columns,
+    RenderPlan, RowRenderPlan, line_number_left_x, text_baseline_offset, visible_marker_columns,
 };
 use crate::ui::icons::hero::{self, HeroIcon};
 
@@ -24,8 +25,6 @@ use super::scrollbar::{
     ScrollbarStatus, horizontal_scrollbar_geometry, vertical_scrollbar_geometry,
 };
 use super::style::EditorStyle;
-
-const LONG_LINE_VISIBLE_MARGIN_COLUMNS: usize = 8;
 
 #[cfg(test)]
 mod indent_tests {
@@ -139,13 +138,21 @@ pub(super) fn draw_plan<Renderer>(
 {
     let metrics = layout.metrics;
     let active_guide = active_indent_guide(plan);
+    // A horizontally clipped row starts at its own text origin. Use that
+    // origin for everything measured against the fragment's byte offsets.
+    let row_layout = |row: &RowRenderPlan| {
+        let mut local = layout;
+        local.scroll.horizontal_px = metrics.text_origin_x(decorations) - row.text_x;
+        local
+    };
     let gutter_width = metrics.gutter_width(decorations);
     let text_clip_bounds = text_area_bounds(bounds, layout, decorations);
     let scroll_text_clip_bounds =
         scroll_text_area_bounds(bounds, layout, decorations, total_visible_rows);
     let batch_text = fast_text
         && plan.rows.iter().all(|row| {
-            row.projection.is_empty()
+            row.text_x == scrolled_text_origin_x(layout, decorations)
+                && row.projection.is_empty()
                 && row.collapsed_delimiter().is_none()
                 && row.syntax_spans.is_empty()
                 && can_batch_fast_text(&row.text)
@@ -225,15 +232,10 @@ pub(super) fn draw_plan<Renderer>(
                 .enumerate()
                 .find(|(_, row)| row.line == selection.line && row.y == selection.y)
                 .map(|(index, row)| {
-                    let local = crate::editor::render::SelectionRenderPlan {
-                        start_column: selection.start_column.saturating_sub(row.start_column),
-                        end_column: selection.end_column.saturating_sub(row.start_column),
-                        ..*selection
-                    };
                     measured_selection_x_and_width(
-                        &local,
+                        &selection.relative_to(row.start_column),
                         row_geometries.get_by_row_index(index),
-                        layout,
+                        row_layout(row),
                         decorations,
                     )
                 })
@@ -261,7 +263,10 @@ pub(super) fn draw_plan<Renderer>(
             if let Some(line_number) = row.line_number {
                 draw_line_number(renderer, line_number, bounds, row_y, metrics, style);
             }
-            if row.start_column > 0 && decorations.settings.show_wrap_indicator {
+            if row.start_column > 0
+                && layout.scroll.horizontal_px == 0.0
+                && decorations.settings.show_wrap_indicator
+            {
                 let mut size = (metrics.character_width * 1.5)
                     .clamp(12.0, 18.0)
                     .min(metrics.line_height * 0.75);
@@ -449,7 +454,7 @@ pub(super) fn draw_plan<Renderer>(
             draw_row_markers(
                 renderer,
                 bounds,
-                layout,
+                row_layout(row),
                 decorations,
                 row,
                 row_geometry,
@@ -518,7 +523,7 @@ pub(super) fn draw_plan<Renderer>(
                 row_geometry,
                 local_column,
                 caret.visual_column,
-                layout,
+                row_layout(row),
                 decorations,
             );
             if let Some(delimiter) = row.collapsed_delimiter()

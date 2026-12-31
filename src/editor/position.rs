@@ -86,6 +86,41 @@ impl RectangularSelection {
             (self.cursor_visual_column, self.anchor_visual_column)
         }
     }
+
+    pub(crate) fn project_line(
+        self,
+        line: usize,
+        buffer: &EditorBuffer,
+        tab_width: usize,
+    ) -> Option<ProjectedSelectionLine> {
+        let (start_visual_column, end_visual_column) = self.visual_columns();
+        let cached = buffer.long_line_columns(line, tab_width, |columns| {
+            (
+                columns.at_visual(start_visual_column).0,
+                columns.at_visual(end_visual_column).0,
+                columns.end().1,
+            )
+        });
+        let (start, end, width) = if let Some(columns) = cached {
+            columns
+        } else {
+            let text = std::borrow::Cow::<str>::from(buffer.line_slice(line)?);
+            (
+                byte_column_for(&text, start_visual_column, tab_width),
+                byte_column_for(&text, end_visual_column, tab_width),
+                visual_column_for(&text, text.len(), tab_width),
+            )
+        };
+        Some(ProjectedSelectionLine {
+            line,
+            start: EditorPosition::new(line, start),
+            end: EditorPosition::new(line, end),
+            start_visual_column,
+            end_visual_column,
+            start_virtual_column: (start_visual_column > width).then_some(start_visual_column),
+            end_virtual_column: (end_visual_column > width).then_some(end_visual_column),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -497,31 +532,9 @@ fn project_rectangular_selection(
     } else {
         (cursor.line, anchor.line)
     };
-    let (start_visual_column, end_visual_column) = rectangular.visual_columns();
-    let mut lines = Vec::new();
-
-    for line in first_line..=last_line {
-        let Some(text) = buffer.line(line) else {
-            continue;
-        };
-        let line_visual_width = visual_column_for(&text, text.len(), tab_width);
-        let start_column = byte_column_for(&text, start_visual_column, tab_width);
-        let end_column = byte_column_for(&text, end_visual_column, tab_width);
-
-        lines.push(ProjectedSelectionLine {
-            line,
-            start: EditorPosition::new(line, start_column),
-            end: EditorPosition::new(line, end_column),
-            start_visual_column,
-            end_visual_column,
-            start_virtual_column: (start_visual_column > line_visual_width)
-                .then_some(start_visual_column),
-            end_virtual_column: (end_visual_column > line_visual_width)
-                .then_some(end_visual_column),
-        });
-    }
-
-    lines
+    (first_line..=last_line)
+        .filter_map(|line| rectangular.project_line(line, buffer, tab_width))
+        .collect()
 }
 
 #[cfg(test)]

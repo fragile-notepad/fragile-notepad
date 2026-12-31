@@ -4,6 +4,8 @@ use super::position::{EditorPosition, EditorRange, position_after_text};
 use ropey::Rope;
 use std::fmt;
 
+mod columns;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditDelta {
     pub before_range: EditorRange,
@@ -13,11 +15,20 @@ pub struct EditDelta {
 }
 
 /// Line reads exclude endings; range reads preserve endings inside the range.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct EditorBuffer {
     rope: Rope,
     line_starts: Vec<usize>,
+    long_lines: columns::LineColumns,
 }
+
+impl PartialEq for EditorBuffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.line_starts == other.line_starts && self.rope == other.rope
+    }
+}
+
+impl Eq for EditorBuffer {}
 
 impl fmt::Debug for EditorBuffer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -35,6 +46,7 @@ impl EditorBuffer {
         Self {
             rope: Rope::from_str(&text),
             line_starts,
+            long_lines: columns::LineColumns::default(),
         }
     }
 
@@ -95,70 +107,40 @@ impl EditorBuffer {
         self.line_text(index)
     }
 
-    pub(crate) fn visit_wrapped_ascii_lines(
+    /// Visits complete logical lines from a known byte boundary. Walk the
+    /// rope once and only copy text when a line spans several chunks.
+    pub(crate) fn visit_lines_from(
         &self,
-        columns: usize,
-        mut visit: impl FnMut(usize, usize, usize, bool),
-    ) -> Option<usize> {
-        let columns = columns.max(1);
-        let mut bytes = self
-            .rope
-            .chunks()
-            .flat_map(str::bytes)
-            .enumerate()
-            .peekable();
-        let mut line = 0;
-        let mut line_start = 0;
-        let mut segment_start = 0;
-        let mut last_break = None;
-
-        while let Some((offset, byte)) = bytes.next() {
-            if matches!(byte, b'\r' | b'\n') {
-                let line_length = offset - line_start;
-                visit(line, segment_start, line_length, true);
-
-                let mut next_line_start = offset + 1;
-                if bytes
-                    .peek()
-                    .is_some_and(|(_, next)| is_paired_line_ending(byte, *next))
-                {
-                    next_line_start = bytes.next().expect("paired line ending").0 + 1;
-                }
-                line += 1;
-                line_start = next_line_start;
-                segment_start = 0;
-                last_break = None;
-                continue;
+        first_line: usize,
+        column: usize,
+        mut visit: impl FnMut(usize, &str),
+    ) {
+        let mut offset = self.line_starts[first_line] + column;
+        let mut chunks = self.rope.byte_slice(offset..).chunks();
+        let mut chunk = chunks.next().unwrap_or_default();
+        let mut scratch = String::new();
+        for line in first_line..self.line_count() {
+            let end = self
+                .line_starts
+                .get(line + 1)
+                .copied()
+                .unwrap_or(self.len_bytes());
+            while end - offset > chunk.len() {
+                scratch.push_str(chunk);
+                offset += chunk.len();
+                chunk = chunks.next().expect("line end within buffer");
             }
-
-            if !(b' '..=b'~').contains(&byte) {
-                return Some(line);
+            let (tail, rest) = chunk.split_at(end - offset);
+            if scratch.is_empty() {
+                visit(line, tail.trim_end_matches(['\r', '\n']));
+            } else {
+                scratch.push_str(tail);
+                visit(line, scratch.trim_end_matches(['\r', '\n']));
+                scratch.clear();
             }
-
-            let column = offset - line_start;
-            while column > segment_start && column + 1 - segment_start > columns {
-                let end = last_break
-                    .take()
-                    .filter(|end| *end > segment_start)
-                    .unwrap_or(column);
-                visit(line, segment_start, end, false);
-                segment_start = end;
-            }
-
-            if (byte == b' ' && bytes.peek().is_none_or(|(_, next)| *next != b' '))
-                || (byte.is_ascii_punctuation() && byte != b'_')
-            {
-                last_break = Some(column + 1);
-            }
+            chunk = rest;
+            offset = end;
         }
-
-        visit(
-            line,
-            segment_start,
-            self.rope.len_bytes() - line_start,
-            true,
-        );
-        None
     }
 
     pub fn line_text(&self, index: usize) -> Option<String> {
@@ -255,26 +237,30 @@ impl EditorBuffer {
         }
 
         let byte_len = self.rope.len_bytes();
-        // Rescan joins near CR/LF to recognize pairs spanning appends.
-        let can_extend_line_index = byte_len > 0
-            && !matches!(self.rope.byte(byte_len - 1), b'\r' | b'\n')
-            && !text
-                .as_bytes()
-                .first()
-                .is_some_and(|byte| matches!(byte, b'\r' | b'\n'));
-
-        if can_extend_line_index {
-            self.rope.insert(self.rope.len_chars(), text);
-            self.line_starts.extend(
-                line_starts(text)
-                    .into_iter()
-                    .skip(1)
-                    .map(|offset| byte_len.saturating_add(offset)),
-            );
-        } else {
-            let end = self.rope.len_chars();
-            self.replace_chars(end, end, text);
+        // Only an unpaired trailing CR or LF can consume the first new byte.
+        // The index already distinguishes a pair from a single ending, even
+        // after a run of alternating endings. No old line needs a rescan.
+        let mut suffix = text;
+        if let [.., previous, start] = self.line_starts.as_mut_slice()
+            && *start == byte_len
+            && is_paired_line_ending(self.rope.byte(byte_len - 1), text.as_bytes()[0])
+            && (byte_len - *previous == 1
+                || !is_paired_line_ending(
+                    self.rope.byte(byte_len - 2),
+                    self.rope.byte(byte_len - 1),
+                ))
+        {
+            *start += 1;
+            suffix = &text[1..];
         }
+        self.rope.insert(self.rope.len_chars(), text);
+        let start = self.rope.len_bytes() - suffix.len();
+        self.line_starts.extend(
+            line_starts(suffix)
+                .into_iter()
+                .skip(1)
+                .map(|offset| start + offset),
+        );
     }
 
     /// Rounds columns back to a UTF-8 character boundary, not a grapheme boundary.
@@ -375,6 +361,7 @@ impl EditorBuffer {
     }
 
     fn replace_chars(&mut self, start: usize, end: usize, replacement: &str) {
+        self.long_lines = columns::LineColumns::default();
         let start_byte = self.rope.char_to_byte(start);
         let end_byte = self.rope.char_to_byte(end);
         // Rescan the previous line too: the edit may join or split a CR/LF pair.

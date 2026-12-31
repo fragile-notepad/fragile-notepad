@@ -48,6 +48,7 @@ impl WrapMeasurement {
 /// checked with their actual shaping at the selected row boundary.
 pub(crate) struct MeasuredWrapLine<'a> {
     text: &'a str,
+    source_offset: usize,
     tab_width: usize,
     line: usize,
     context: Option<&'a CjkContext>,
@@ -56,6 +57,7 @@ pub(crate) struct MeasuredWrapLine<'a> {
 }
 
 impl<'a> MeasuredWrapLine<'a> {
+    #[cfg(test)]
     pub(crate) fn new(
         text: &'a str,
         tab_width: usize,
@@ -63,8 +65,21 @@ impl<'a> MeasuredWrapLine<'a> {
         context: Option<&'a CjkContext>,
         config: WrapMeasurement,
     ) -> Self {
+        Self::from_fragment(text, tab_width, line, context, config, 0, 0)
+    }
+
+    pub(crate) fn from_fragment(
+        text: &'a str,
+        tab_width: usize,
+        line: usize,
+        context: Option<&'a CjkContext>,
+        config: WrapMeasurement,
+        source_offset: usize,
+        start_visual: usize,
+    ) -> Self {
         let mut measured = Self {
             text,
+            source_offset,
             tab_width: tab_width.max(1),
             line,
             context,
@@ -75,7 +90,7 @@ impl<'a> MeasuredWrapLine<'a> {
             text,
             0,
             text.len(),
-            0,
+            start_visual,
             measured.tab_width,
             &mut |fragment, start, visual_column| {
                 if fragment.len() > MAX_SHAPED_SOURCE_BYTES {
@@ -87,7 +102,7 @@ impl<'a> MeasuredWrapLine<'a> {
                 }
                 let shaped = shape(
                     fragment,
-                    start,
+                    source_offset + start,
                     visual_column,
                     line,
                     context,
@@ -129,7 +144,7 @@ impl<'a> MeasuredWrapLine<'a> {
                 } else {
                     shape(
                         fragment,
-                        start,
+                        self.source_offset + start,
                         visual,
                         self.line,
                         self.context,

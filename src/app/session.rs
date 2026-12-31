@@ -274,11 +274,13 @@ impl App {
             total_bytes: None,
         };
         if let Some(entry) = self.session.pending.get(&id)
-            && entry.text.is_some()
+            && let Some(text) = &entry.text
         {
-            let text = entry.text.as_ref().unwrap();
-            document.buffer = EditorBuffer::from_text(text.clone());
-            document.complete_streaming_load(generation, entry.encoding);
+            document.complete_buffer_load(
+                generation,
+                entry.encoding,
+                EditorBuffer::from_text(text.clone()),
+            );
             // Recovery text is ready synchronously. Restore its disk revision
             // and save metadata before callers such as Save All use the tab.
             // View metadata still waits for settings and layout reactions.

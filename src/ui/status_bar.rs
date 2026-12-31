@@ -3,7 +3,6 @@ use iced::widget::{Row, button, column, container, responsive, row, space, text,
 use iced::{Center, Element, Fill};
 
 use crate::core::{DiskState, Document, DocumentLoadState, EditorSettings};
-use crate::editor::layout::visual_column_for;
 use crate::message::Message;
 use crate::ui::icons::hero::{self, HeroIcon, IconTone};
 use crate::ui::styles::{self, StatusTone};
@@ -415,11 +414,9 @@ fn visible_status_items(data: &StatusBarData, available_width: f32) -> Vec<Statu
 }
 
 fn cursor_display_column(document: &Document, tab_width: usize) -> usize {
-    document
-        .buffer
-        .line(document.main_selection().cursor.line)
-        .map(|line| {
-            visual_column_for(&line, document.main_selection().cursor.column, tab_width) + 1
-        })
-        .unwrap_or(1)
+    document.viewport.source_visual_column(
+        document.main_selection().cursor,
+        &document.buffer,
+        tab_width,
+    ) + 1
 }

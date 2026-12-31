@@ -4,8 +4,9 @@ use std::ops::Range;
 
 use crate::editor::decoration::DecorationModel;
 use crate::editor::layout::{
-    EditorMetrics, byte_column_for, byte_column_for_with_offset, visual_column_for,
-    visual_column_for_with_offset, visual_width_with_tab_width,
+    EditorMetrics, LONG_LINE_VISIBLE_MARGIN_COLUMNS, MAX_MEASURED_LINE_BYTES, byte_column_for,
+    byte_column_for_with_offset, visual_column_for, visual_column_for_with_offset,
+    visual_width_with_tab_width,
 };
 use crate::editor::render::RowRenderPlan;
 
@@ -16,9 +17,7 @@ use super::font::{
 use super::style::EditorStyle;
 
 const MAX_SYNTAX_SPANS_PER_ROW: usize = 256;
-const LONG_LINE_VISIBLE_MARGIN_COLUMNS: usize = 8;
 const LONG_STYLE_RUN_SUBDIVISION_COLUMNS: usize = 100;
-const MAX_UNCLIPPED_UNICODE_BYTES: usize = 4 * 1024;
 
 pub(super) fn can_batch_fast_text(text: &str) -> bool {
     text.bytes().all(|byte| byte.is_ascii() && byte != b'\t')
@@ -212,7 +211,7 @@ fn draw_adaptive_row_text<Renderer>(
 ) where
     Renderer: text::Renderer<Font = Font>,
 {
-    let source_is_long = row.text.len() > MAX_UNCLIPPED_UNICODE_BYTES;
+    let source_is_long = row.text.len() > MAX_MEASURED_LINE_BYTES;
     let clipped;
     let clipped_fonts;
     let mut fonts = font_runs;

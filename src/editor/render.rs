@@ -3,9 +3,9 @@ use super::decoration::{DecorationModel, HiddenLineSpan, IndentGuide, LineDecora
 use super::fold::{FoldDelimiter, FoldRange};
 use super::fold_projection::{FoldProjection, ProjectionFragment};
 use super::layout::{
-    EditorLayout, EditorMetrics, GUTTER_RIGHT_MARGIN, byte_column_for, row_y,
-    scrolled_text_origin_x, visual_column_for, visual_column_for_with_offset,
-    visual_width_with_tab_width, x_for_visual_column,
+    EditorLayout, EditorMetrics, GUTTER_RIGHT_MARGIN, row_y, scrolled_text_origin_x,
+    visual_column_for, visual_column_for_with_offset, visual_width_with_tab_width,
+    x_for_visual_column,
 };
 use super::position::{
     EditorPosition, EditorSelection, ProjectedSelectionLine, SelectionRange, SelectionSet,
@@ -13,7 +13,7 @@ use super::position::{
 };
 use super::viewport::{RowSegment, ViewportModel};
 use iced::{Color, Rectangle, highlighter};
-use std::{collections::HashMap, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 pub(crate) mod syntax;
 pub use syntax::{SyntaxLineCache, SyntaxParseResult};
@@ -233,6 +233,16 @@ pub struct SelectionRenderPlan {
     pub y: f32,
     pub x: f32,
     pub width: f32,
+}
+
+impl SelectionRenderPlan {
+    pub(super) fn relative_to(self, start_column: usize) -> Self {
+        Self {
+            start_column: self.start_column.saturating_sub(start_column),
+            end_column: self.end_column.saturating_sub(start_column),
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -568,10 +578,9 @@ pub fn build_render_plan_for_selection_set_with_cache_and_caret_rows(
     let mut selection_plans = Vec::new();
     let mut carets = Vec::new();
     let mut cached_line = None;
-    let mut line_text = String::new();
+    let mut line_text = None;
     let mut line_spans = Vec::new();
     let mut projected = Vec::new();
-    let text_x = scrolled_text_origin_x(layout, decorations);
     let max_row = layout
         .scroll
         .first_visible_row
@@ -588,88 +597,72 @@ pub fn build_render_plan_for_selection_set_with_cache_and_caret_rows(
         let Some(segment) = viewport.row_segment(visible_row, buffer) else {
             break;
         };
+        let continuation = segment.is_continuation();
+        let (segment, row_layout) = viewport.clip_line(line, segment, buffer, layout);
+        let projection = viewport.projection(line);
         if cached_line != Some(line) {
             cached_line = Some(line);
-            line_text = viewport.display_text(line, buffer).into_owned();
-            line_spans = viewport.projection(line).map_or_else(
-                || {
-                    syntax_cache
-                        .spans_for_text(line, &line_text)
-                        .unwrap_or_default()
-                },
-                |projection| projected_syntax_spans(projection, buffer, syntax_cache),
-            );
+            line_text = syntax_cache
+                .is_enabled()
+                .then(|| viewport.display_text(line, buffer));
+            line_spans = match (projection, &line_text) {
+                (_, None) => Vec::new(),
+                (Some(projection), _) => projected_syntax_spans(projection, buffer, syntax_cache),
+                (None, Some(text)) => syntax_cache.spans_for_text(line, text).unwrap_or_default(),
+            };
             projected.clear();
-            for selection in selections.ranges() {
-                if let Some(projection) = viewport.projection(line) {
+            let tab_width = decorations.settings.indent_width;
+            let sources = projection.map(|_| viewport.source_lines(line));
+            let source_lines = sources.as_deref().unwrap_or(std::slice::from_ref(&line));
+            for &selection in selections.ranges() {
+                let show_caret = selection.is_caret() || selection.is_rectangular();
+                if let Some(fold) = projection {
                     projected.extend(project_folded_selection(
-                        *selection,
-                        line,
-                        buffer,
-                        projection,
-                        decorations.settings.indent_width,
+                        selection, line, buffer, fold, tab_width,
                     ));
-                    for source_line in viewport.source_lines(line) {
-                        let source_text = buffer.line(source_line).unwrap_or_default();
-                        if (selection.is_caret() || selection.is_rectangular())
-                            && let Some(source_selection) = project_selection_line(
-                                *selection,
-                                source_line,
-                                buffer,
-                                &source_text,
-                                decorations.settings.indent_width,
-                            )
-                            && let Some(caret) = caret_plan_from_projected(
-                                buffer,
-                                viewport,
-                                decorations,
-                                source_selection,
-                                &source_text,
-                                layout,
-                                caret_row(source_selection.end),
-                            )
-                        {
-                            carets.push(caret);
-                        }
+                    if !show_caret {
+                        continue;
                     }
-                    continue;
                 }
-                if let Some(projection) = project_selection_line(
-                    *selection,
-                    line,
-                    buffer,
-                    &line_text,
-                    decorations.settings.indent_width,
-                ) {
-                    if (selection.is_caret() || selection.is_rectangular())
+                for &source in source_lines {
+                    let Some(selected) =
+                        project_selection_line(selection, source, buffer, viewport, tab_width)
+                    else {
+                        continue;
+                    };
+                    if show_caret
                         && let Some(caret) = caret_plan_from_projected(
                             buffer,
                             viewport,
                             decorations,
-                            projection,
-                            &line_text,
+                            selected,
                             layout,
-                            caret_row(projection.end),
+                            caret_row(selected.end),
                         )
                     {
                         carets.push(caret);
                     }
-                    projected.push(projection);
+                    if projection.is_none() {
+                        projected.push(selected);
+                    }
                 }
             }
         }
-        let text = &line_text[segment.start_column..segment.end_column];
+        let text = match &line_text {
+            Some(line_text) => Cow::Borrowed(&line_text[segment.start_column..segment.end_column]),
+            None => viewport.row_text(line, segment, buffer),
+        };
         let y = row_y(visible_row, layout);
         let line_decoration = lookups.line_decoration(line);
         let fold = line_decoration
-            .filter(|decoration| decoration.has_fold_control && !segment.is_continuation())
+            .filter(|decoration| decoration.has_fold_control && !continuation)
             .map(|decoration| FoldRenderPlan {
                 line,
                 collapsed: decoration.is_fold_collapsed,
             });
         let hidden_lines = lookups
             .hidden_line_span(line)
-            .filter(|_| segment.is_last && viewport.projection(line).is_none())
+            .filter(|_| segment.is_last && projection.is_none())
             .map(|span| HiddenLineRenderPlan {
                 condition_placeholder: condition_fold_placeholder(
                     buffer,
@@ -685,7 +678,7 @@ pub fn build_render_plan_for_selection_set_with_cache_and_caret_rows(
                     })
                     .and_then(|decoration| decoration.fold_delimiter)
                     .and_then(|delimiter| {
-                        fold_delimiter_for_fragment(delimiter, segment.start_column, text)
+                        fold_delimiter_for_fragment(delimiter, segment.start_column, &text)
                     }),
             });
         let first_span = line_spans.partition_point(|span| span.range.end <= segment.start_column);
@@ -708,7 +701,7 @@ pub fn build_render_plan_for_selection_set_with_cache_and_caret_rows(
                 *projection,
                 segment,
                 visible_row,
-                layout,
+                row_layout,
             ) {
                 selection_plans.push(selection);
             }
@@ -720,39 +713,42 @@ pub fn build_render_plan_for_selection_set_with_cache_and_caret_rows(
             start_column: segment.start_column,
             start_visual_column: segment.start_visual_column,
             y,
-            text_x,
-            text: text.to_owned(),
+            text_x: scrolled_text_origin_x(row_layout, decorations),
             line_number: line_decoration
-                .filter(|_| !segment.is_continuation())
+                .filter(|_| !continuation)
                 .and_then(|decoration| decoration.line_number),
             is_active_line: active_display_line == Some(line),
             fold,
             hidden_lines,
             whitespace: whitespace_plan(
                 line,
-                text,
+                &text,
                 segment.start_visual_column,
                 decorations,
-                layout,
+                row_layout,
             ),
             eol: segment
                 .is_last
-                .then(|| eol_plan(line, text, segment.start_visual_column, decorations, layout))
+                .then(|| {
+                    eol_plan(
+                        line,
+                        &text,
+                        segment.start_visual_column,
+                        decorations,
+                        row_layout,
+                    )
+                })
                 .flatten(),
-            indent_guides: if segment.is_continuation() {
+            indent_guides: if continuation {
                 Vec::new()
             } else {
                 indent_guide_plan(line, lookups.indent_guides(line), decorations, layout)
             },
             syntax_spans,
-            projection: viewport
-                .projection(line)
-                .map_or_else(Vec::new, |projection| {
-                    clipped_projection_fragments(
-                        projection,
-                        segment.start_column..segment.end_column,
-                    )
-                }),
+            projection: projection.map_or_else(Vec::new, |projection| {
+                clipped_projection_fragments(projection, segment.start_column..segment.end_column)
+            }),
+            text: text.into_owned(),
         });
     }
 
@@ -766,7 +762,6 @@ pub fn build_render_plan_for_selection_set_with_cache_and_caret_rows(
                 decorations,
                 selections.main_range().cursor,
                 selections.main_range().cursor_virtual_column,
-                &buffer.line(main_selection.cursor.line).unwrap_or_default(),
                 layout,
                 caret_row(main_selection.cursor),
             )
@@ -862,6 +857,17 @@ pub(crate) fn project_folded_selection(
     tab_width: usize,
 ) -> Vec<ProjectedSelectionLine> {
     let range = buffer.clamp_range(selection.range());
+    let selected_range = |line| {
+        if !(range.start.line..=range.end.line).contains(&line) {
+            return None;
+        }
+        match selection.shape {
+            SelectionShape::Linear => Some(range),
+            SelectionShape::Rectangular(rectangle) => rectangle
+                .project_line(line, buffer, tab_width)
+                .map(|row| row.range()),
+        }
+    };
     let mut selected = Vec::new();
     for fragment in &projection.fragments {
         let columns = match fragment {
@@ -869,21 +875,15 @@ pub(crate) fn project_folded_selection(
                 display_range,
                 source_start,
             } => {
-                let source = buffer.line(source_start.line).unwrap_or_default();
-                let Some(line) = project_selection_line(
-                    selection,
-                    source_start.line,
-                    buffer,
-                    &source,
-                    tab_width,
-                ) else {
+                let Some(selected) = selected_range(source_start.line) else {
                     continue;
                 };
-                let start = line.start.column.max(source_start.column);
-                let end = line
-                    .end
-                    .column
-                    .min(source_start.column + display_range.len());
+                let source_end = EditorPosition::new(
+                    source_start.line,
+                    source_start.column + display_range.len(),
+                );
+                let start = selected.start.max(*source_start).column;
+                let end = selected.end.min(source_end).column;
                 if start >= end {
                     continue;
                 }
@@ -900,20 +900,10 @@ pub(crate) fn project_folded_selection(
                 if range.start >= end || range.end <= start {
                     continue;
                 }
-                if selection.is_rectangular() {
-                    let source = buffer.line(fold.start_line).unwrap_or_default();
-                    let Some(line) = project_selection_line(
-                        selection,
-                        fold.start_line,
-                        buffer,
-                        &source,
-                        tab_width,
-                    ) else {
-                        continue;
-                    };
-                    if line.end.column <= delimiter.opening_column {
-                        continue;
-                    }
+                if selection.is_rectangular()
+                    && selected_range(fold.start_line).is_none_or(|row| row.end <= start)
+                {
+                    continue;
                 }
                 display_range.clone()
             }
@@ -935,78 +925,38 @@ fn project_selection_line(
     selection: SelectionRange,
     line: usize,
     buffer: &EditorBuffer,
-    text: &str,
-    tab_width: usize,
-) -> Option<ProjectedSelectionLine> {
-    match selection.shape {
-        SelectionShape::Linear => {
-            project_linear_selection_line(selection, line, buffer, text, tab_width)
-        }
-        SelectionShape::Rectangular(rectangular) => {
-            let anchor = buffer.clamp_position(selection.anchor);
-            let cursor = buffer.clamp_position(selection.cursor);
-            let (first_line, last_line) = if anchor.line <= cursor.line {
-                (anchor.line, cursor.line)
-            } else {
-                (cursor.line, anchor.line)
-            };
-            if !(first_line..=last_line).contains(&line) {
-                return None;
-            }
-
-            let (start_visual_column, end_visual_column) = rectangular.visual_columns();
-            let line_visual_width = visual_column_for(text, text.len(), tab_width);
-            let start_column = byte_column_for(text, start_visual_column, tab_width);
-            let end_column = byte_column_for(text, end_visual_column, tab_width);
-
-            Some(ProjectedSelectionLine {
-                line,
-                start: EditorPosition::new(line, start_column),
-                end: EditorPosition::new(line, end_column),
-                start_visual_column,
-                end_visual_column,
-                start_virtual_column: (start_visual_column > line_visual_width)
-                    .then_some(start_visual_column),
-                end_virtual_column: (end_visual_column > line_visual_width)
-                    .then_some(end_visual_column),
-            })
-        }
-    }
-}
-
-fn project_linear_selection_line(
-    selection: SelectionRange,
-    line: usize,
-    buffer: &EditorBuffer,
-    text: &str,
+    viewport: &ViewportModel,
     tab_width: usize,
 ) -> Option<ProjectedSelectionLine> {
     let range = buffer.clamp_range(selection.range());
     if !(range.start.line..=range.end.line).contains(&line) {
         return None;
     }
+    if let SelectionShape::Rectangular(rectangular) = selection.shape {
+        return rectangular.project_line(line, buffer, tab_width);
+    }
 
-    let start_column = if line == range.start.line {
-        range.start.column
+    let start = if line == range.start.line {
+        range.start
     } else {
-        0
+        EditorPosition::new(line, 0)
     };
-    let end_column = if line == range.end.line {
-        range.end.column
+    let end = if line == range.end.line {
+        range.end
     } else {
-        text.len()
+        EditorPosition::new(line, buffer.line_slice(line)?.len_bytes())
     };
-    let start = buffer.clamp_position(EditorPosition::new(line, start_column));
-    let end = buffer.clamp_position(EditorPosition::new(line, end_column));
 
-    let start_visual_column = selection
+    let start_virtual_column = selection
         .anchor_virtual_column
-        .filter(|_| start == selection.anchor)
-        .unwrap_or_else(|| visual_column_for(text, start.column, tab_width));
-    let mut end_visual_column = selection
+        .filter(|_| start == selection.anchor);
+    let end_virtual_column = selection
         .cursor_virtual_column
-        .filter(|_| end == selection.cursor)
-        .unwrap_or_else(|| visual_column_for(text, end.column, tab_width));
+        .filter(|_| end == selection.cursor);
+    let start_visual_column = start_virtual_column
+        .unwrap_or_else(|| viewport.source_visual_column(start, buffer, tab_width));
+    let mut end_visual_column =
+        end_virtual_column.unwrap_or_else(|| viewport.source_visual_column(end, buffer, tab_width));
 
     if start_visual_column == end_visual_column && line < range.end.line {
         end_visual_column = end_visual_column.saturating_add(1);
@@ -1018,16 +968,12 @@ fn project_linear_selection_line(
         end,
         start_visual_column,
         end_visual_column,
-        start_virtual_column: selection
-            .anchor_virtual_column
-            .filter(|_| start == selection.anchor),
-        end_virtual_column: selection
-            .cursor_virtual_column
-            .filter(|_| end == selection.cursor),
+        start_virtual_column,
+        end_virtual_column,
     })
 }
 
-fn selection_plan_from_projected(
+pub(super) fn selection_plan_from_projected(
     decorations: &DecorationModel,
     selection: ProjectedSelectionLine,
     segment: RowSegment,
@@ -1089,7 +1035,6 @@ fn caret_plan_from_projected(
     viewport: &ViewportModel,
     decorations: &DecorationModel,
     selection: ProjectedSelectionLine,
-    line_text: &str,
     layout: EditorLayout,
     caret_row: Option<usize>,
 ) -> Option<CaretRenderPlan> {
@@ -1107,28 +1052,21 @@ fn caret_plan_from_projected(
         selection
             .end_virtual_column
             .or(Some(selection.end_visual_column)),
-        line_text,
         layout,
         caret_row,
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Caret planning takes the same explicit document, viewport, and layout inputs as row planning."
-)]
 fn caret_plan_for_position(
     buffer: &EditorBuffer,
     viewport: &ViewportModel,
     decorations: &DecorationModel,
     position: EditorPosition,
     virtual_column: Option<usize>,
-    line_text: &str,
     layout: EditorLayout,
     caret_row: Option<usize>,
 ) -> Option<CaretRenderPlan> {
     let display_position = viewport.display_position(position)?;
-    let display_text = viewport.display_text(display_position.line, buffer);
     let visible_row = caret_row
         .filter(|row| {
             viewport.visible_row_to_document_line(*row) == Some(display_position.line)
@@ -1147,16 +1085,13 @@ fn caret_plan_for_position(
         return None;
     }
     let segment = viewport.row_segment(visible_row, buffer)?;
-    let source_visual = visual_column_for(
-        line_text,
-        position.column,
-        decorations.settings.indent_width,
-    );
-    let display_visual = visual_column_for(
-        &display_text,
-        display_position.column,
-        decorations.settings.indent_width,
-    );
+    let tab_width = decorations.settings.indent_width;
+    let source_visual = viewport.source_visual_column(position, buffer, tab_width);
+    let display_visual = viewport
+        .projection(display_position.line)
+        .map_or(source_visual, |p| {
+            visual_column_for(&p.text, display_position.column, tab_width)
+        });
     let visual_column = virtual_column
         .filter(|column| *column > source_visual)
         .map(|column| display_visual + column - source_visual);
@@ -1166,13 +1101,7 @@ fn caret_plan_for_position(
         visual_column,
         x: x_for_visual_column(
             visual_column
-                .unwrap_or_else(|| {
-                    visual_column_for(
-                        &display_text,
-                        display_position.column,
-                        decorations.settings.indent_width,
-                    )
-                })
+                .unwrap_or(display_visual)
                 .saturating_sub(segment.start_visual_column),
             layout,
             decorations,

@@ -8,6 +8,8 @@ mod view;
 pub use analysis::{DocumentAnalysis, analyze_document};
 pub use line_endings::detect_line_ending;
 pub use loading::{DocumentIndexState, DocumentLoadGeneration, DocumentLoadState};
+pub use view::WrapResult;
+pub(crate) use view::WrapWork;
 
 use analysis::{fold_provider, indent_guides};
 
@@ -94,6 +96,8 @@ pub struct Document {
     word_wrap: bool,
     wrap_column_limit: Option<usize>,
     wrap_measurement: Option<WrapMeasurement>,
+    wrap_resize_pending: bool,
+    pub(crate) wrap_layout: Arc<()>,
     caret_row_affinities: Vec<(EditorPosition, usize)>,
     pub is_dirty: bool,
     pub is_pinned: bool,
@@ -215,6 +219,8 @@ impl Document {
             word_wrap: false,
             wrap_column_limit: None,
             wrap_measurement: None,
+            wrap_resize_pending: false,
+            wrap_layout: Arc::new(()),
             caret_row_affinities: Vec::new(),
             is_dirty: false,
             is_pinned: false,

@@ -1209,7 +1209,13 @@ mod decoration_lookup_tests {
         let mut decorations = DecorationModel::new(DecorationSettings::default());
         decorations.indent_guides = (0..10_000)
             .rev()
-            .flat_map(|line| [3, 1, 2].map(|depth| IndentGuide { line, depth }))
+            .flat_map(|line| {
+                [3, 1, 2].map(|depth| IndentGuide {
+                    line,
+                    depth,
+                    column: depth * 4,
+                })
+            })
             .collect();
         decorations.hidden_line_spans = [
             (700, 730),
@@ -1291,7 +1297,13 @@ mod decoration_lookup_tests {
             &folds,
             (0..buffer.line_count())
                 .rev()
-                .flat_map(|line| [2, 1].map(|depth| IndentGuide { line, depth }))
+                .flat_map(|line| {
+                    [2, 1].map(|depth| IndentGuide {
+                        line,
+                        depth,
+                        column: depth * 4,
+                    })
+                })
                 .collect(),
         );
         let mut saw_fold = false;
@@ -1360,7 +1372,11 @@ mod decoration_lookup_tests {
             ..DecorationSettings::default()
         });
         decorations.indent_guides = (0..10_000)
-            .map(|line| IndentGuide { line, depth: 1 })
+            .map(|line| IndentGuide {
+                line,
+                depth: 1,
+                column: 4,
+            })
             .collect();
         let disabled = RenderDecorationLookups::new(&decorations, [10, 11].into_iter());
         assert_eq!(disabled.metadata_visits, 0);
@@ -1509,11 +1525,7 @@ fn indent_guide_plan<'a>(
         .map(|guide| IndentGuideRenderPlan {
             line,
             depth: guide.depth,
-            x: x_for_visual_column(
-                guide.depth * decorations.settings.indent_width.max(1),
-                layout,
-                decorations,
-            ),
+            x: x_for_visual_column(guide.column, layout, decorations),
         })
         .collect()
 }

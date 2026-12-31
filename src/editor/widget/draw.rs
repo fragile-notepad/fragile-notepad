@@ -93,27 +93,26 @@ fn active_indent_guide(plan: &RenderPlan) -> Option<(usize, std::ops::Range<usiz
             && row.display_column_for_source(caret.position).is_some()
             && !row.indent_guides.is_empty()
     })?;
-    let depth = plan.rows[index]
+    let active = plan.rows[index]
         .indent_guides
         .iter()
         .filter(|guide| guide.x <= caret.x)
-        .map(|guide| guide.depth)
-        .max()?;
-    let contains_depth = |index: usize| {
+        .max_by_key(|guide| guide.depth)?;
+    let contains_guide = |index: usize| {
         plan.rows[index]
             .indent_guides
             .iter()
-            .any(|guide| guide.depth == depth)
+            .any(|guide| guide.depth == active.depth && guide.x == active.x)
     };
     let mut start = index;
     let mut end = index + 1;
-    while start > 0 && contains_depth(start - 1) {
+    while start > 0 && contains_guide(start - 1) {
         start -= 1;
     }
-    while end < plan.rows.len() && contains_depth(end) {
+    while end < plan.rows.len() && contains_guide(end) {
         end += 1;
     }
-    Some((depth, start..end))
+    Some((active.depth, start..end))
 }
 
 #[allow(clippy::too_many_arguments)]

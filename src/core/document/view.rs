@@ -123,7 +123,7 @@ impl Document {
     }
 
     fn caret_display_column(&self, cursor: EditorPosition) -> usize {
-        let tab_width = self.decorations.settings.indent_width;
+        let tab_width = self.tab_width();
         let display = self.viewport.display_position(cursor).unwrap_or(cursor);
         if let Some(projection) = self.viewport.projection(display.line) {
             crate::editor::layout::visual_column_for(&projection.text, display.column, tab_width)
@@ -380,7 +380,30 @@ impl Document {
             .map(|position| self.buffer.clamp_position(position))
     }
 
-    pub(super) fn refresh_wrapped_lines(&mut self, first: usize, last: usize) {
+    /// Keep the viewport usable while fold analysis is deferred or skipped.
+    pub(super) fn refresh_without_analysis(
+        &mut self,
+        first: usize,
+        last: usize,
+        tab_width_changed: bool,
+    ) {
+        let line_count = self.buffer.line_count();
+        let unfolded = self.folds.ranges().is_empty();
+        if tab_width_changed {
+            self.rebuild_viewport();
+        } else if self.word_wrap {
+            self.refresh_wrapped_lines(first, last);
+        } else if unfolded {
+            self.viewport.sync_unfolded_line_count(line_count);
+        } else if self.viewport.has_projections() || self.viewport.line_count() != line_count {
+            self.rebuild_viewport();
+        }
+        if unfolded || tab_width_changed {
+            self.decorations.sync_loading_line_count(line_count);
+        }
+    }
+
+    fn refresh_wrapped_lines(&mut self, first: usize, last: usize) {
         let top_position = self.viewport_top_position();
         let context = self.wrap_context();
         if self.viewport.reflow_wrapped_lines_with_context(
@@ -406,17 +429,13 @@ impl Document {
                 &self.buffer,
                 &self.folds,
                 self.wrap_columns(),
-                self.decorations.settings.indent_width,
+                self.tab_width(),
                 self.wrap_fold_indicator_columns(),
                 self.wrap_measurement,
                 context.as_deref(),
             )
         } else {
-            ViewportModel::new_with_buffer(
-                &self.buffer,
-                &self.folds,
-                self.decorations.settings.indent_width,
-            )
+            ViewportModel::new_with_buffer(&self.buffer, &self.folds, self.tab_width())
         };
         self.restore_viewport_top(top_position);
     }
@@ -440,7 +459,7 @@ impl Document {
             return Some(WrapWork::Resize {
                 buffer: self.buffer.clone(),
                 columns: self.wrap_columns(),
-                tab_width: self.decorations.settings.indent_width,
+                tab_width: self.tab_width(),
                 fold_columns: self.wrap_fold_indicator_columns(),
                 measurement: self.wrap_measurement,
             });

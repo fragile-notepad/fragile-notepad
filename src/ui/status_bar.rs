@@ -125,7 +125,7 @@ struct StatusBarData {
 impl StatusBarData {
     fn new(document: &Document, settings: &EditorSettings, file_status: Option<&str>) -> Self {
         let cursor = document.main_selection().cursor;
-        let cursor_column = cursor_display_column(document, settings.decorations.indent_width);
+        let cursor_column = cursor_display_column(document);
         let selections = document.selection_set();
         let line_count = document.buffer.line_count();
         let path_or_title = document
@@ -413,10 +413,10 @@ fn visible_status_items(data: &StatusBarData, available_width: f32) -> Vec<Statu
     visible
 }
 
-fn cursor_display_column(document: &Document, tab_width: usize) -> usize {
+fn cursor_display_column(document: &Document) -> usize {
     document.viewport.source_visual_column(
         document.main_selection().cursor,
         &document.buffer,
-        tab_width,
+        document.tab_width(),
     ) + 1
 }

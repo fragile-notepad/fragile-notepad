@@ -1537,8 +1537,16 @@ fn editor_model_decorations_capture_settings_hidden_spans_and_fold_controls() {
         show_end_of_line_markers: true,
         ..DecorationSettings::default()
     };
-    let decorations =
-        DecorationModel::from_folds(settings, 4, &folds, vec![IndentGuide { line: 1, depth: 1 }]);
+    let decorations = DecorationModel::from_folds(
+        settings,
+        4,
+        &folds,
+        vec![IndentGuide {
+            line: 1,
+            depth: 1,
+            column: 4,
+        }],
+    );
 
     assert!(decorations.settings.show_spaces);
     assert!(decorations.settings.show_tabs);
@@ -1554,7 +1562,11 @@ fn editor_model_decorations_capture_settings_hidden_spans_and_fold_controls() {
     assert_eq!(decorations.hidden_line_spans[0].hidden_line_count(), 2);
     assert_eq!(
         decorations.indent_guides,
-        vec![IndentGuide { line: 1, depth: 1 }]
+        vec![IndentGuide {
+            line: 1,
+            depth: 1,
+            column: 4
+        }]
     );
     assert_eq!(decorations.line_decorations[0].line_number, Some(1));
     assert!(decorations.line_decorations[0].has_fold_control);

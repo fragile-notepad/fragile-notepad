@@ -117,13 +117,12 @@ impl App {
 
     pub(super) fn paste_request(&self, document_id: DocumentId) -> Option<PasteRequest> {
         let document = self.workspace.document(document_id)?;
-        let tab_width = self.settings.indentation.width() as usize;
         Some(PasteRequest {
             document_id,
             revision: document.revision(),
             selection: document.main_selection(),
             selection_set: document.selection_set().clone(),
-            clipboard_mode: paste_clipboard_mode(document, tab_width),
+            clipboard_mode: paste_clipboard_mode(document, document.tab_width()),
         })
     }
 
@@ -149,10 +148,14 @@ impl App {
 
         let detect_syntax =
             self.settings.detect_language_on_paste && document.can_detect_paste_syntax();
-        let tab_width = self.settings.indentation.width() as usize;
         document.set_selection_set(request.selection_set);
         document.preferred_vertical_column = None;
-        if !paste_selection(document, request.clipboard_mode, &text, tab_width) {
+        if !paste_selection(
+            document,
+            request.clipboard_mode,
+            &text,
+            document.tab_width(),
+        ) {
             return Task::none();
         }
         document.ensure_caret_visible();
@@ -252,7 +255,7 @@ impl App {
             return false;
         };
         document.sync_selection_mirror();
-        let tab_width = self.settings.indentation.width() as usize;
+        let tab_width = document.tab_width();
 
         match action {
             EditorAction::InsertText(text) => replace_selection(document, &text, true, tab_width),
@@ -289,17 +292,8 @@ impl App {
             EditorAction::ReplaceSelection(text) => {
                 replace_selection(document, &text, false, tab_width)
             }
-            EditorAction::Indent => {
-                let text = match self.settings.indentation {
-                    crate::core::IndentationMode::Tabs => "\t".to_owned(),
-                    crate::core::IndentationMode::Spaces(width) => " ".repeat(width as usize),
-                };
-
-                indent(document, tab_width, &text)
-            }
-            EditorAction::Unindent => {
-                unindent(document, self.settings.indentation.width() as usize)
-            }
+            EditorAction::Indent => indent(document, self.settings.indentation),
+            EditorAction::Unindent => unindent(document, self.settings.indentation),
             EditorAction::DuplicateLine => duplicate_line(document),
             EditorAction::DeleteLine => delete_line(document),
             EditorAction::CopyLine => false,
@@ -479,28 +473,25 @@ impl App {
 
     fn clipboard_task(&self, document_id: DocumentId, action: &EditorAction) -> Task<Message> {
         match action {
-            EditorAction::Copy | EditorAction::Cut => self
+            EditorAction::Copy
+            | EditorAction::Cut
+            | EditorAction::CopyLine
+            | EditorAction::CutLine => self
                 .workspace
                 .document(document_id)
                 .and_then(|document| {
-                    let tab_width = self.settings.indentation.width() as usize;
-                    if selection_set_is_all_carets(
-                        document.selection_set(),
-                        &document.buffer,
-                        tab_width,
-                    ) {
+                    let tab_width = document.tab_width();
+                    if matches!(action, EditorAction::CopyLine | EditorAction::CutLine)
+                        || selection_set_is_all_carets(
+                            document.selection_set(),
+                            &document.buffer,
+                            tab_width,
+                        )
+                    {
                         line_span_text(document, tab_width)
                     } else {
                         selected_text(document, tab_width)
                     }
-                })
-                .map(|text| clipboard::write(text).map(Message::ClipboardWritten))
-                .unwrap_or_else(Task::none),
-            EditorAction::CopyLine | EditorAction::CutLine => self
-                .workspace
-                .document(document_id)
-                .and_then(|document| {
-                    line_span_text(document, self.settings.indentation.width() as usize)
                 })
                 .map(|text| clipboard::write(text).map(Message::ClipboardWritten))
                 .unwrap_or_else(Task::none),

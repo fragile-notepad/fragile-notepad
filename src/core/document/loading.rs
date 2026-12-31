@@ -274,12 +274,16 @@ impl Document {
         self.encoding = encoding;
         self.load_state = DocumentLoadState::Complete;
         self.index_state = DocumentIndexState::Complete;
+        let tab_width_changed = self.redetect_indentation();
         if self.defer_analysis && streamed {
-            // Every chunk, including the final partial line, is already mapped.
+            // The preview already mapped every chunk at the default tab width.
+            if tab_width_changed {
+                self.rebuild_viewport();
+            }
             self.analysis_pending = true;
             self.clamp_scroll();
         } else {
-            self.refresh_after_text_change();
+            self.refresh_changed_lines(0, self.buffer.line_count() - 1, tab_width_changed);
         }
     }
 

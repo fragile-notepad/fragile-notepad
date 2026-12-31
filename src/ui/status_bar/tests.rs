@@ -72,8 +72,21 @@ fn cursor_display_column_uses_unicode_and_configured_tab_stops() {
     let caret = EditorPosition::new(0, "é\t".len());
     document.set_main_selection(EditorSelection::new(caret, caret));
     for (tab_width, column) in [(2, 3), (4, 5), (8, 9)] {
-        assert_eq!(cursor_display_column(&document, tab_width), column);
+        document.set_decoration_settings(crate::editor::DecorationSettings {
+            indent_width: tab_width,
+            ..Default::default()
+        });
+        assert_eq!(cursor_display_column(&document), column);
     }
+}
+
+#[test]
+fn cursor_column_follows_detected_indentation() {
+    let mut document = Document::from_path(DocumentId::new(1), "example.lua", "a\tb\n  c\n    d");
+    let caret = EditorPosition::new(0, 2);
+    document.set_main_selection(EditorSelection::new(caret, caret));
+    let data = StatusBarData::new(&document, &EditorSettings::default(), None);
+    assert_eq!(data.cursor, "Ln 1, Col 3");
 }
 
 #[test]

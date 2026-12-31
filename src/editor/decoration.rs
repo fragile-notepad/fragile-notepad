@@ -53,7 +53,10 @@ impl HiddenLineSpan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndentGuide {
     pub line: usize,
+    /// Nesting order for guide colors, starting at one.
     pub depth: usize,
+    /// Zero-based visual column of the enclosing line, after tab expansion.
+    pub column: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

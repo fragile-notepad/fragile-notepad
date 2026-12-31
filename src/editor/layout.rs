@@ -314,6 +314,20 @@ pub fn visual_column_for(text: &str, byte_column: usize, tab_width: usize) -> us
     visual_column_for_with_offset(text, byte_column, tab_width, 0)
 }
 
+/// Count leading spaces and tabs in a string or a slice of the rope.
+pub(crate) fn indentation_len(bytes: impl Iterator<Item = u8>) -> usize {
+    bytes.take_while(|b| matches!(b, b' ' | b'\t')).count()
+}
+
+/// Folds and guides use the same tab stops as the displayed text.
+pub(crate) fn indentation_width(line: &str, tab_width: usize) -> usize {
+    line.chars()
+        .take_while(|ch| matches!(ch, ' ' | '\t'))
+        .fold(0, |column, ch| {
+            column + visual_width_with_tab_width(ch, column, tab_width)
+        })
+}
+
 /// Returns a logical visual column for a fragment beginning at an existing tab stop offset.
 pub fn visual_column_for_with_offset(
     text: &str,

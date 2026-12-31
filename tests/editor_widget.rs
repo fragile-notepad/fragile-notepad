@@ -1,6 +1,6 @@
 use fragile_notepad::core::{
-    KeyBinding, ShortcutCommand, ShortcutDisplayPart, ShortcutKey, ShortcutMap,
-    ShortcutModifierIcon, ShortcutModifiers,
+    Document, DocumentId, KeyBinding, ShortcutCommand, ShortcutDisplayPart, ShortcutKey,
+    ShortcutMap, ShortcutModifierIcon, ShortcutModifiers,
 };
 use fragile_notepad::editor::layout::{
     byte_column_for, byte_column_for_visual_column, text_area_bounds, visual_column_for,
@@ -385,7 +385,11 @@ fn editor_widget_render_plan_contains_notepad_style_decoration_layers() {
         settings,
         buffer.line_count(),
         &folds,
-        vec![IndentGuide { line: 0, depth: 1 }],
+        vec![IndentGuide {
+            line: 0,
+            depth: 1,
+            column: 4,
+        }],
     );
     let layout = EditorLayout::new(EditorMetrics::default(), ScrollOffset::ZERO, 500.0, 200.0);
 
@@ -414,38 +418,39 @@ fn editor_widget_render_plan_contains_notepad_style_decoration_layers() {
 }
 
 #[test]
-fn editor_widget_indent_guides_use_configured_indent_width() {
-    let buffer = EditorBuffer::from_text("root\n  child");
-    let folds = FoldModel::default();
-    let viewport = ViewportModel::new(buffer.line_count(), &folds);
+fn editor_widget_indent_guides_use_parent_columns_independent_of_tab_width() {
+    let document = Document::from_path(
+        DocumentId::new(1),
+        "mixed.lua",
+        "root\n  outer\n      inner\n         leaf\n      end\n  end\nend",
+    );
+    assert_eq!(document.decorations.settings.indent_width, 4);
     let metrics = EditorMetrics {
         character_width: 10.0,
         ..EditorMetrics::default()
     };
-    let settings = DecorationSettings {
-        indent_width: 2,
-        ..DecorationSettings::default()
-    };
-    let decorations = DecorationModel::from_folds(
-        settings,
-        buffer.line_count(),
-        &folds,
-        vec![IndentGuide { line: 1, depth: 1 }],
-    );
     let layout = EditorLayout::new(metrics, ScrollOffset::ZERO, 500.0, 200.0);
     let plan = build_render_plan(
-        &buffer,
-        &viewport,
-        &decorations,
+        &document.buffer,
+        &document.viewport,
+        &document.decorations,
         caret(0, 0),
         layout,
-        &syntax_settings("txt"),
+        &syntax_settings("lua"),
     );
 
-    assert_eq!(
-        plan.rows[1].indent_guides[0].x,
-        metrics.text_origin_x(&decorations) + 20.0
-    );
+    let offsets = |index: usize| {
+        let row = &plan.rows[index];
+        row.indent_guides
+            .iter()
+            .map(|guide| (guide.depth, guide.x - row.text_x))
+            .collect::<Vec<_>>()
+    };
+    assert!(offsets(1).is_empty());
+    assert_eq!(offsets(2), [(1, 20.0)]);
+    assert_eq!(offsets(3), [(1, 20.0), (2, 60.0)]);
+    assert_eq!(offsets(4), [(1, 20.0)]);
+    assert!(offsets(5).is_empty());
 }
 
 #[test]
@@ -699,7 +704,11 @@ fn editor_widget_render_plan_uses_consistent_horizontal_scroll_positions() {
         settings,
         buffer.line_count(),
         &folds,
-        vec![IndentGuide { line: 0, depth: 1 }],
+        vec![IndentGuide {
+            line: 0,
+            depth: 1,
+            column: 4,
+        }],
     );
     let metrics = EditorMetrics {
         character_width: 10.0,
@@ -849,7 +858,11 @@ fn editor_widget_render_plan_exposes_visible_whitespace_eol_selection_and_caret(
         settings,
         buffer.line_count(),
         &folds,
-        vec![IndentGuide { line: 1, depth: 1 }],
+        vec![IndentGuide {
+            line: 1,
+            depth: 1,
+            column: 4,
+        }],
     );
     let layout = EditorLayout::new(EditorMetrics::default(), ScrollOffset::ZERO, 500.0, 200.0);
     let selection = EditorSelection::new(EditorPosition::new(0, 1), EditorPosition::new(1, 2));

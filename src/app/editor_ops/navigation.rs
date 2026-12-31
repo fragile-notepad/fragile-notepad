@@ -254,7 +254,7 @@ pub(in crate::app) fn move_document_position(
         return move_position(&document.buffer, position, motion);
     }
 
-    let tab_width = document.decorations.settings.indent_width;
+    let tab_width = document.tab_width();
     let current_text = document
         .viewport
         .display_text(display.line, &document.buffer);

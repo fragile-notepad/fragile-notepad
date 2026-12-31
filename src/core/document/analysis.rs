@@ -1,6 +1,7 @@
 //! Whole-document folding and indentation scans, including worker results.
 
 use super::{Document, DocumentId, MAX_FULL_DOCUMENT_ANALYSIS_BYTES};
+use crate::editor::layout::indentation_width;
 use crate::editor::{
     DecorationModel, DecorationSettings, EditorBuffer, FoldModel, IndentBraceFoldProvider,
     IndentGuide,
@@ -33,7 +34,7 @@ impl Document {
                     document_id: self.id,
                     revision: self.revision,
                     syntax_token: self.syntax_token.clone(),
-                    indent_width: self.decorations.settings.indent_width,
+                    indent_width: self.tab_width(),
                     folds: FoldModel::default(),
                     guides: Vec::new(),
                 },
@@ -46,7 +47,7 @@ impl Document {
         if self.id != result.document_id
             || self.revision != result.revision
             || self.syntax_token != result.syntax_token
-            || self.decorations.settings.indent_width != result.indent_width
+            || self.tab_width() != result.indent_width
         {
             return false;
         }
@@ -108,28 +109,35 @@ pub fn analyze_document(buffer: EditorBuffer, mut result: DocumentAnalysis) -> D
     result
 }
 
-pub(super) fn indent_guides(buffer: &EditorBuffer, indent_width: usize) -> Vec<IndentGuide> {
+pub(super) fn indent_guides(buffer: &EditorBuffer, tab_width: usize) -> Vec<IndentGuide> {
     let mut guides = Vec::new();
-    let indent_width = indent_width.max(1);
+    let mut parents = Vec::new();
 
-    for line in 0..buffer.line_count() {
-        let Some(text) = buffer.line(line) else {
-            continue;
-        };
-
-        let columns = text
-            .chars()
-            .take_while(|ch| *ch == ' ' || *ch == '\t')
-            .map(|ch| if ch == '\t' { indent_width } else { 1 })
-            .sum::<usize>();
-
-        for depth in 1..columns / indent_width {
-            guides.push(IndentGuide { line, depth });
+    buffer.visit_lines_from(0, 0, |line, text| {
+        let column = indentation_width(text, tab_width);
+        // A wide continuation is one increase. Only draw columns that an
+        // enclosing line actually used. Blank lines leave the stack intact.
+        let blank = text.trim_start().is_empty();
+        if !blank {
+            while parents.last().is_some_and(|&parent| parent >= column) {
+                parents.pop();
+            }
         }
-    }
+        for (index, &parent) in parents.iter().take_while(|&&p| p < column).enumerate() {
+            guides.push(IndentGuide {
+                line,
+                depth: index + 1,
+                column: parent,
+            });
+        }
+        if !blank && column > 0 {
+            parents.push(column);
+        }
+    });
 
     guides
 }
+
 pub(super) fn fold_provider(
     settings: DecorationSettings,
     syntax_token: &str,

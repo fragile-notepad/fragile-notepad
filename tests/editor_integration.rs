@@ -821,7 +821,7 @@ fn decoration_settings_refresh_line_numbers_whitespace_guides_and_folding_contro
     let mut document = Document::from_path(
         DocumentId::new(3),
         "notes.txt",
-        "root\n        child\n\t\tgrandchild\nnext",
+        "root\n    child\n\t\tgrandchild\nnext",
     );
     let settings = DecorationSettings {
         show_line_numbers: false,
@@ -844,7 +844,8 @@ fn decoration_settings_refresh_line_numbers_whitespace_guides_and_folding_contro
             .all(|line| { line.line_number.is_none() && !line.has_fold_control })
     );
     assert!(!document.decorations.indent_guides.is_empty());
-    assert_eq!(document.decorations.indent_guides[0].line, 1);
+    assert_eq!(document.decorations.indent_guides[0].line, 2);
+    assert_eq!(document.decorations.indent_guides[0].column, 4);
     assert_eq!(document.decorations.indent_guides[0].depth, 1);
 }
 

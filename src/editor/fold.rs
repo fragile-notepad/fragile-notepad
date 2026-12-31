@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::buffer::EditorBuffer;
+use super::layout::indentation_width;
 use super::position::EditorPosition;
 use super::syntax_hints::{StringHint, SyntaxHintSet, SyntaxHints};
 
@@ -564,13 +565,6 @@ fn matching_close(open: char) -> char {
         '(' => ')',
         _ => open,
     }
-}
-
-fn indentation_width(line: &str, indent_width: usize) -> usize {
-    line.chars()
-        .take_while(|ch| *ch == ' ' || *ch == '\t')
-        .map(|ch| if ch == '\t' { indent_width } else { 1 })
-        .sum()
 }
 
 fn normalize_ranges(mut ranges: Vec<FoldRange>) -> Vec<FoldRange> {

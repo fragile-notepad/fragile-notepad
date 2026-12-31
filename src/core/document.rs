@@ -1,17 +1,20 @@
 //! A live document's text, edit history, and display state.
 
 mod analysis;
+mod indentation;
 mod line_endings;
 mod loading;
 mod view;
 
 pub use analysis::{DocumentAnalysis, analyze_document};
+pub(crate) use indentation::IndentRun;
 pub use line_endings::detect_line_ending;
 pub use loading::{DocumentIndexState, DocumentLoadGeneration, DocumentLoadState};
 pub use view::WrapResult;
 pub(crate) use view::WrapWork;
 
 use analysis::{fold_provider, indent_guides};
+use indentation::{detect_indentation, indent_width};
 
 use iced::highlighter;
 use iced::widget::text_editor::LineEnding;
@@ -88,6 +91,9 @@ pub struct Document {
     pub folds: FoldModel,
     pub viewport: ViewportModel,
     pub decorations: DecorationModel,
+    detected_indentation: Option<String>,
+    default_indent_width: usize,
+    indent_run: Option<IndentRun>,
     pub scroll: ScrollOffset,
     pub viewport_visible_rows: usize,
     pub viewport_text_width: f32,
@@ -179,7 +185,11 @@ impl Document {
         let selection = EditorSelection::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0));
         let selection_set = SelectionSet::single(selection);
         let history = EditorHistory::new("");
-        let decoration_settings = DecorationSettings::default();
+        let detected_indentation = detect_indentation(&buffer);
+        let mut decoration_settings = DecorationSettings::default();
+        let default_indent_width = decoration_settings.indent_width;
+        decoration_settings.indent_width =
+            indent_width(detected_indentation.as_deref(), default_indent_width);
         let can_run_full_document_analysis = buffer.len_bytes() <= MAX_FULL_DOCUMENT_ANALYSIS_BYTES;
         let folds = if can_run_full_document_analysis {
             fold_provider(decoration_settings, &syntax_token).compute_fold_model(&buffer)
@@ -213,6 +223,9 @@ impl Document {
             folds,
             viewport,
             decorations,
+            detected_indentation,
+            default_indent_width,
+            indent_run: None,
             scroll: ScrollOffset::ZERO,
             viewport_visible_rows: 20,
             viewport_text_width: 640.0,
@@ -310,6 +323,7 @@ impl Document {
     }
 
     fn advance_text_revision(&mut self) {
+        self.indent_run = None;
         self.revision = self.revision.saturating_add(1);
         self.last_text_revision = self.revision;
     }
@@ -502,43 +516,36 @@ impl Document {
     /// Refreshes an inclusive span of changed logical lines. Supplying the
     /// complete edit span lets unchanged lines retain their wrap measurements.
     pub fn refresh_text_lines(&mut self, first_changed_line: usize, last_changed_line: usize) {
+        // The viewport still has the line count from before the edit.
+        let became_multiline = self.viewport.line_count() == 1 && self.buffer.line_count() > 1;
+        let redetect = self.path.is_none() && (became_multiline || self.buffer.len_bytes() == 0);
+        let tab_width_changed = redetect && self.redetect_indentation();
+        self.refresh_changed_lines(first_changed_line, last_changed_line, tab_width_changed);
+    }
+
+    fn refresh_changed_lines(
+        &mut self,
+        first_changed_line: usize,
+        last_changed_line: usize,
+        tab_width_changed: bool,
+    ) {
         self.advance_text_revision();
         self.caret_row_affinities.clear();
         if self.defer_analysis {
             self.analysis_pending = self.has_complete_text_index();
-            if self.folds.ranges().is_empty() {
-                if self.word_wrap {
-                    self.refresh_wrapped_lines(first_changed_line, last_changed_line);
-                } else {
-                    self.viewport
-                        .sync_unfolded_line_count(self.buffer.line_count());
-                }
-                self.decorations
-                    .sync_loading_line_count(self.buffer.line_count());
-            } else if self.word_wrap
-                || self.viewport.has_projections()
-                || self.viewport.line_count() != self.buffer.line_count()
-            {
-                self.refresh_wrapped_lines(first_changed_line, last_changed_line);
-            }
+            self.refresh_without_analysis(first_changed_line, last_changed_line, tab_width_changed);
         } else if self.can_run_full_document_analysis() {
             self.folds
                 .recompute_from_model(self.fold_provider().compute_fold_model(&self.buffer));
             self.refresh_view_models();
-        } else if !self.folds.ranges().is_empty() || !self.decorations.indent_guides.is_empty() {
+        } else if tab_width_changed
+            || !self.folds.ranges().is_empty()
+            || !self.decorations.indent_guides.is_empty()
+        {
             self.folds.recompute(Vec::new());
             self.refresh_view_models();
         } else {
-            // Unwrapped large files retain their inexpensive identity mapping.
-            // Wrapped rows also depend on the content of the edited line.
-            if self.word_wrap {
-                self.refresh_wrapped_lines(first_changed_line, last_changed_line);
-            } else {
-                self.viewport
-                    .sync_unfolded_line_count(self.buffer.line_count());
-            }
-            self.decorations
-                .sync_loading_line_count(self.buffer.line_count());
+            self.refresh_without_analysis(first_changed_line, last_changed_line, false);
         }
         self.clamp_scroll();
         self.refresh_dirty_state();
@@ -552,7 +559,7 @@ impl Document {
     pub fn refresh_view_models(&mut self) {
         self.rebuild_viewport();
         let indent_guides = if self.can_run_full_document_analysis() {
-            indent_guides(&self.buffer, self.decorations.settings.indent_width)
+            indent_guides(&self.buffer, self.tab_width())
         } else {
             Vec::new()
         };
@@ -565,7 +572,13 @@ impl Document {
         self.clamp_scroll();
     }
 
-    pub fn set_decoration_settings(&mut self, settings: DecorationSettings) {
+    /// Apply editor defaults without losing this document's indentation.
+    pub fn set_decoration_settings(&mut self, mut settings: DecorationSettings) {
+        self.default_indent_width = settings.indent_width;
+        settings.indent_width = indent_width(
+            self.detected_indentation.as_deref(),
+            self.default_indent_width,
+        );
         let previous = self.decorations.settings;
         if previous == settings {
             return;

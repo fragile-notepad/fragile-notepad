@@ -554,8 +554,8 @@ fn editor_pane(dialog: &SettingsDialogState) -> Element<'_, Message> {
         section(
             "Indentation",
             column![described_row(
-                "Insert with Tab",
-                "Tabs or spaces inserted by the Tab key.",
+                "Default indentation",
+                "Tab follows nearby lines, then the document style, then this default.",
                 dropdown(
                     Some(settings.indentation),
                     INDENTATION_OPTIONS,

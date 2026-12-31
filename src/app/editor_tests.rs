@@ -1,10 +1,10 @@
 use crate::app::editor_ops::navigation::move_document_position;
 use crate::app::editor_ops::{
     add_adjacent_caret, backspace, delete, delete_line, indent, line_span_text, paste_selection,
-    replace_ranges_for_search, replace_selection, selected_text,
+    replace_ranges_for_search, replace_selection, selected_text, unindent,
 };
-use crate::core::DocumentId;
 use crate::core::document::Document;
+use crate::core::{DocumentId, IndentationMode};
 use crate::editor::{CaretMotion, EditorPosition, EditorSelection, SelectionSet};
 use crate::message::ClipboardMode;
 
@@ -558,10 +558,98 @@ fn cut_and_delete_line_actions_remove_all_caret_lines_through_unterminated_eof()
 }
 
 #[test]
+fn local_indentation_uses_the_next_child_and_returns_to_the_parent() {
+    let text = "root\n  outer\n      inner\n         leaf\n      end\n  end\nend";
+    let mut doc = document(text, caret(2, 6));
+    let default = IndentationMode::Spaces(8);
+    assert!(indent(&mut doc, default));
+    assert_eq!(doc.buffer.line(2).unwrap(), "         inner");
+    assert!(indent(&mut doc, default));
+    assert_eq!(doc.buffer.line(2).unwrap(), "            inner");
+    assert!(unindent(&mut doc, default));
+    assert_eq!(doc.buffer.line(2).unwrap(), "         inner");
+    assert!(unindent(&mut doc, default));
+    assert_eq!(doc.text(), text);
+
+    doc.set_main_selection(caret(3, 9));
+    for (line, col) in [("      leaf", 6), ("  leaf", 2), ("leaf", 0)] {
+        assert!(unindent(&mut doc, default));
+        assert_eq!(doc.buffer.line(3).unwrap(), line);
+        assert_eq!(doc.main_selection(), caret(3, col));
+    }
+}
+
+#[test]
+fn tab_ignores_a_wide_lua_continuation_when_choosing_a_step() {
+    let text = "if ok then\n  summary = (message)\n                      :format(value)\nend";
+    let mut doc = document(text, caret(1, 2));
+    assert!(indent(&mut doc, IndentationMode::Spaces(4)));
+    assert_eq!(doc.buffer.line(1).unwrap(), "    summary = (message)");
+}
+
+#[test]
+fn independent_carets_follow_local_tabs_and_spaces_in_one_edit() {
+    let text = "top\n child\n  deep\nother\n\tchild\n\t\tdeep\nlast\n            child";
+    let mut doc = document(text, caret(0, 0));
+    let before = SelectionSet::from_ranges(vec![caret(0, 0), caret(3, 0), caret(6, 0)], 1);
+    doc.set_selection_set(before.clone());
+    assert!(indent(&mut doc, IndentationMode::Spaces(4)));
+    assert_eq!(doc.buffer.line(0).unwrap(), " top");
+    assert_eq!(doc.buffer.line(3).unwrap(), "\tother");
+    assert_eq!(doc.buffer.line(6).unwrap(), "            last");
+    assert_eq!(doc.main_selection(), caret(3, 1));
+    assert!(unindent(&mut doc, IndentationMode::Spaces(4)));
+    assert_eq!(doc.text(), text);
+    assert_eq!(doc.selection_set(), &before);
+    assert!(doc.undo());
+    assert!(doc.undo());
+    assert_eq!(doc.text(), text);
+    assert_eq!(doc.selection_set(), &before);
+}
+
+#[test]
+fn mixed_indentation_preserves_the_parent_prefix_and_selected_text() {
+    let text = "root\r\n\touter\r\n\t  one\r\n\t  two\r\nend";
+    let original = selection(3, 6, 2, 3);
+    let mut doc = document(text, original);
+    assert!(unindent(&mut doc, IndentationMode::Spaces(8)));
+    assert_eq!(doc.text(), "root\r\n\touter\r\n\tone\r\n\ttwo\r\nend");
+    assert_eq!(doc.main_selection(), selection(3, 4, 2, 1));
+    assert!(doc.undo());
+    assert_eq!(doc.text(), text);
+    assert_eq!(doc.main_selection(), original);
+    let default = IndentationMode::Spaces(8);
+    assert!(indent(&mut doc, default));
+    assert_eq!(
+        doc.text(),
+        "root\r\n\touter\r\n\t    one\r\n\t    two\r\nend"
+    );
+    assert!(unindent(&mut doc, default));
+    assert_eq!(doc.text(), text);
+    assert_eq!(doc.main_selection(), original);
+}
+
+#[test]
+fn unindent_uses_the_first_indented_line_of_a_mixed_selection() {
+    let mut doc = document("root\n  branch\n      leaf\nend", selection(0, 0, 3, 0));
+    assert!(unindent(&mut doc, IndentationMode::Spaces(8)));
+    assert_eq!(doc.text(), "root\nbranch\n    leaf\nend");
+    assert_eq!(doc.main_selection(), selection(0, 0, 3, 0));
+}
+
+#[test]
+fn unindent_stops_inside_a_tab_when_the_parent_uses_spaces() {
+    let mut doc = document("root\n  parent\n\tchild", caret(2, 1));
+    assert!(unindent(&mut doc, IndentationMode::Spaces(4)));
+    assert_eq!(doc.buffer.line(2).unwrap(), "  child");
+    assert_eq!(doc.main_selection(), caret(2, 2));
+}
+
+#[test]
 fn indent_preserves_selected_contents_direction_and_undo() {
     let original = selection(2, 0, 0, 1);
     let mut document = document("one\ntwo\nthree", original);
-    assert!(indent(&mut document, 2, "  "));
+    assert!(indent(&mut document, IndentationMode::Spaces(2)));
     assert_eq!(document.text(), "  one\n  two\nthree");
     assert_eq!(document.main_selection(), selection(2, 0, 0, 3));
     assert!(document.undo());

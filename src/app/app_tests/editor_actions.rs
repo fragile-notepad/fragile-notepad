@@ -277,6 +277,54 @@ fn indent_shortcut_and_editor_action_preserve_multiline_selection() {
 }
 
 #[test]
+fn indentation_follows_each_document_across_settings_changes_and_edits() {
+    let (mut app, _) = App::new();
+    let spaces = app
+        .workspace
+        .insert_loaded_file("one.lua", "if a then\n  if b then\n    run()\n  end\nend");
+    let tabs = app
+        .workspace
+        .insert_loaded_file("two.go", "func f() {\n\ta()\n\tb()\n}");
+    let default = IndentationMode::Spaces(8);
+    let _ = app.update(Message::DraftIndentationSelected(default));
+    let _ = app.update(Message::ApplySettings);
+    let _ = app.update(Message::ToggleVisibleSpaces);
+
+    for (id, expected, width) in [(spaces, "  ", 2), (tabs, "\t", 4)] {
+        let document = app.workspace.document_mut(id).unwrap();
+        let original = document.text();
+        let start = EditorPosition::new(2, 0);
+        document.set_main_selection(EditorSelection::new(start, start));
+        let _ = app.update(Message::EditorAction(id, EditorAction::Indent));
+        let document = app.workspace.document(id).unwrap();
+        assert_eq!(document.tab_width(), width);
+        assert_eq!(
+            document.buffer.line(2).unwrap(),
+            format!("{expected}{}", original.lines().nth(2).unwrap())
+        );
+        let _ = app.update(Message::EditorAction(id, EditorAction::Unindent));
+        assert_eq!(app.workspace.document(id).unwrap().text(), original);
+    }
+    assert_eq!(app.settings.indentation, default);
+    let _ = app.update(Message::NewFile);
+    let id = app.workspace.active_document_id();
+    let _ = app.update(Message::EditorAction(id, EditorAction::Indent));
+    assert_eq!(app.workspace.document(id).unwrap().text(), "        ");
+}
+
+#[test]
+fn pasted_indentation_in_a_new_tab_follows_undo_and_redo() {
+    let (mut app, _) = App::new();
+    let _ = app.update(clipboard_read(&app, "a\n  b\n    c"));
+    let width = |app: &App| app.workspace.active_document().unwrap().tab_width();
+    assert_eq!(width(&app), 2);
+    let _ = app.update(Message::Undo);
+    assert_eq!(width(&app), 4);
+    let _ = app.update(Message::Redo);
+    assert_eq!(width(&app), 2);
+}
+
+#[test]
 fn editor_tab_action_inserts_configured_indentation() {
     let (mut app, _) = App::new();
     let document_id = app.workspace.active_document_id();

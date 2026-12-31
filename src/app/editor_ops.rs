@@ -1,13 +1,16 @@
 use crate::editor::layout::visual_column_for;
 use crate::editor::{
-    CaretMotion, EditTransaction, EditorBuffer, EditorPosition, EditorRange, EditorSelection,
-    ProjectedSelectionLine, SelectionRange, SelectionSet, line_end, next_grapheme_position,
-    previous_grapheme_position,
+    CaretMotion, EditDelta, EditTransaction, EditorBuffer, EditorPosition, EditorRange,
+    EditorSelection, ProjectedSelectionLine, SelectionRange, SelectionSet, line_end,
+    next_grapheme_position, previous_grapheme_position,
 };
 use crate::message::ClipboardMode;
 
 pub(super) mod folds;
+mod indentation;
 pub(super) mod navigation;
+
+pub(super) use indentation::{indent, unindent};
 
 #[derive(Debug, Clone)]
 struct ConcreteReplacement {
@@ -73,7 +76,7 @@ pub(super) fn replace_selection(
         &document.buffer,
         &before_selection_set,
         tab_width,
-        |_| replacement.to_owned(),
+        |_, _| replacement.to_owned(),
     );
 
     apply_concrete_replacements(document, before_selection_set, replacements, allow_grouping)
@@ -207,34 +210,14 @@ fn replace_document_range(
 ) -> bool {
     let before_selection_set = document.selection_set().clone();
     let range = document.buffer.clamp_range(range);
-    let first_changed_line = range.start.line;
     let delta = document.buffer.replace_range(range, replacement);
-    let last_changed_line = delta.before_range.end.line.max(delta.after_range.end.line);
 
     if let Some(line_ending) = crate::core::document::detect_line_ending(replacement) {
         document.line_ending = Some(line_ending);
     }
 
     document.set_main_selection(after_selection);
-    document.preferred_vertical_column = None;
-
-    if delta.before_text == delta.after_text {
-        return false;
-    }
-
-    let transaction = EditTransaction {
-        delta,
-        before_selection: before_selection_set.main(),
-        after_selection: document.main_selection(),
-    };
-
-    document.history.record_with_selection_sets(
-        transaction,
-        before_selection_set,
-        document.selection_set().clone(),
-    );
-    document.refresh_text_lines(first_changed_line, last_changed_line);
-    true
+    finish_text_edit(document, before_selection_set, delta, false)
 }
 
 pub(super) fn duplicate_line(document: &mut crate::core::Document) -> bool {
@@ -456,12 +439,7 @@ pub(super) fn replace_selection_for_search(
     document: &mut crate::core::Document,
     replacement: &str,
 ) -> bool {
-    replace_selection(
-        document,
-        replacement,
-        false,
-        document.decorations.settings.indent_width,
-    )
+    replace_selection(document, replacement, false, document.tab_width())
 }
 
 pub(super) fn backspace(document: &mut crate::core::Document, tab_width: usize) -> bool {
@@ -518,132 +496,6 @@ pub(super) fn delete(document: &mut crate::core::Document, tab_width: usize) -> 
     }
 
     apply_concrete_replacements(document, before_selection_set, replacements, false)
-}
-
-pub(super) fn indent(
-    document: &mut crate::core::Document,
-    tab_width: usize,
-    indentation_text: &str,
-) -> bool {
-    if indentation_text.is_empty() {
-        return false;
-    }
-    if selection_set_is_all_carets(document.selection_set(), &document.buffer, tab_width) {
-        return replace_selection(document, indentation_text, false, tab_width);
-    }
-
-    let before = document.selection_set().clone();
-    let lines = selected_lines_for_selection_set(document, &before, tab_width);
-    let (Some(first), Some(last)) = (lines.first().copied(), lines.last().copied()) else {
-        return false;
-    };
-    let span = EditorRange::new(
-        EditorPosition::new(first, 0),
-        line_end(&document.buffer, last),
-    );
-    let span_start = document.buffer.byte_offset(span.start);
-    let source = document.buffer.slice_text(span);
-    let mut replacement =
-        String::with_capacity(source.len() + lines.len() * indentation_text.len());
-    let mut copied_until = 0;
-    for line in &lines {
-        let offset = document.buffer.byte_offset(EditorPosition::new(*line, 0)) - span_start;
-        replacement.push_str(&source[copied_until..offset]);
-        replacement.push_str(indentation_text);
-        copied_until = offset;
-    }
-    replacement.push_str(&source[copied_until..]);
-    let delta = document.buffer.replace_range(span, &replacement);
-    let added_visual_columns =
-        visual_column_for(indentation_text, indentation_text.len(), tab_width);
-    let mut ranges = before.ranges().to_vec();
-    for range in &mut ranges {
-        for position in [&mut range.anchor, &mut range.cursor] {
-            if lines.binary_search(&position.line).is_ok() {
-                position.column += indentation_text.len();
-            }
-        }
-        if let crate::editor::SelectionShape::Rectangular(rectangle) = &mut range.shape {
-            rectangle.anchor_visual_column += added_visual_columns;
-            rectangle.cursor_visual_column += added_visual_columns;
-        }
-    }
-    document.set_selection_set(SelectionSet::from_selection_ranges(
-        ranges,
-        before.main_index(),
-    ));
-    document.preferred_vertical_column = None;
-    document.history.record_with_selection_sets(
-        EditTransaction {
-            delta,
-            before_selection: before.main(),
-            after_selection: document.main_selection(),
-        },
-        before,
-        document.selection_set().clone(),
-    );
-    document.refresh_text_lines(first, last);
-    true
-}
-
-pub(super) fn unindent(document: &mut crate::core::Document, indentation_width: usize) -> bool {
-    let before_selection_set = document.selection_set().clone();
-    let before_selection = before_selection_set.main();
-    let Some((first_line, last_line)) = selected_line_span(&document.buffer, before_selection)
-    else {
-        return false;
-    };
-
-    let removals = unindent_removals(&document.buffer, first_line, last_line, indentation_width);
-    if removals.iter().all(|removal| *removal == 0) {
-        return false;
-    }
-
-    let before_range = EditorRange::new(
-        EditorPosition::new(first_line, 0),
-        line_end(&document.buffer, last_line),
-    );
-    let start_offset = document.buffer.byte_offset(before_range.start);
-    let end_offset = document.buffer.byte_offset(before_range.end);
-    let before_text = document.buffer.slice_text(before_range);
-    let mut source_offset = 0;
-    let mut replacement = String::with_capacity(end_offset.saturating_sub(start_offset));
-
-    for (index, line) in (first_line..=last_line).enumerate() {
-        let line_start = document.buffer.byte_offset(EditorPosition::new(line, 0)) - start_offset;
-        let line_end = document
-            .buffer
-            .byte_offset(line_end(&document.buffer, line))
-            - start_offset;
-        let removal = removals[index];
-
-        replacement.push_str(&before_text[source_offset..line_start]);
-        replacement.push_str(&before_text[line_start + removal..line_end]);
-        source_offset = line_end;
-    }
-
-    replacement.push_str(&before_text[source_offset..]);
-
-    let delta = document.buffer.replace_range(before_range, &replacement);
-    document.set_main_selection(EditorSelection::new(
-        adjust_unindented_position(before_selection.anchor, first_line, &removals),
-        adjust_unindented_position(before_selection.cursor, first_line, &removals),
-    ));
-    document.preferred_vertical_column = None;
-
-    let transaction = EditTransaction {
-        delta,
-        before_selection,
-        after_selection: document.main_selection(),
-    };
-    document.history.record_with_selection_sets(
-        transaction,
-        before_selection_set,
-        document.selection_set().clone(),
-    );
-    document.refresh_text_lines(first_line, last_line);
-
-    true
 }
 
 fn selected_line_span(buffer: &EditorBuffer, selection: EditorSelection) -> Option<(usize, usize)> {
@@ -713,47 +565,6 @@ fn selected_touched_line_range(
     Some(EditorRange::new(EditorPosition::new(first_line, 0), end))
 }
 
-fn unindent_removals(
-    buffer: &EditorBuffer,
-    first_line: usize,
-    last_line: usize,
-    indentation_width: usize,
-) -> Vec<usize> {
-    let indentation_width = indentation_width.max(1);
-
-    (first_line..=last_line)
-        .map(|line| {
-            let text = buffer.line(line).unwrap_or_default();
-
-            if text.starts_with('\t') {
-                1
-            } else {
-                text.as_bytes()
-                    .iter()
-                    .take(indentation_width)
-                    .take_while(|byte| **byte == b' ')
-                    .count()
-            }
-        })
-        .collect()
-}
-
-fn adjust_unindented_position(
-    position: EditorPosition,
-    first_line: usize,
-    removals: &[usize],
-) -> EditorPosition {
-    let Some(removal) = position
-        .line
-        .checked_sub(first_line)
-        .and_then(|index| removals.get(index))
-    else {
-        return position;
-    };
-
-    EditorPosition::new(position.line, position.column.saturating_sub(*removal))
-}
-
 fn document_line_ending(document: &crate::core::Document) -> String {
     document
         .line_ending
@@ -800,26 +611,20 @@ fn concrete_selected_lines(
     lines
 }
 
-fn concrete_ranges_for_selection_set(
-    selection_set: &SelectionSet,
+fn concrete_ranges(
+    selection: &SelectionRange,
     buffer: &EditorBuffer,
     tab_width: usize,
 ) -> Vec<EditorRange> {
-    selection_set
-        .ranges()
-        .iter()
-        .flat_map(|selection| {
-            if selection.is_rectangular() {
-                selection
-                    .projected_lines(buffer, tab_width)
-                    .into_iter()
-                    .map(|line| buffer.clamp_range(line.range()))
-                    .collect::<Vec<_>>()
-            } else {
-                vec![buffer.clamp_range(selection.range())]
-            }
-        })
-        .collect()
+    if selection.is_rectangular() {
+        selection
+            .projected_lines(buffer, tab_width)
+            .into_iter()
+            .map(|line| buffer.clamp_range(line.range()))
+            .collect()
+    } else {
+        vec![buffer.clamp_range(selection.range())]
+    }
 }
 
 pub(super) fn selection_set_is_all_carets(
@@ -827,8 +632,10 @@ pub(super) fn selection_set_is_all_carets(
     buffer: &EditorBuffer,
     tab_width: usize,
 ) -> bool {
-    concrete_ranges_for_selection_set(selection_set, buffer, tab_width)
+    selection_set
+        .ranges()
         .iter()
+        .flat_map(|selection| concrete_ranges(selection, buffer, tab_width))
         .all(|range| range.is_empty())
 }
 
@@ -901,24 +708,15 @@ fn replacement_edits_for_selection_set(
     buffer: &EditorBuffer,
     selection_set: &SelectionSet,
     tab_width: usize,
-    replacement_for_line: impl Fn(usize) -> String,
+    mut replacement_for_line: impl FnMut(usize, EditorPosition) -> String,
 ) -> Vec<ConcreteReplacement> {
     let mut edits = Vec::new();
     for (selection_index, selection) in selection_set.ranges().iter().enumerate() {
-        let ranges = if selection.is_rectangular() {
-            selection
-                .projected_lines(buffer, tab_width)
-                .into_iter()
-                .map(|line| buffer.clamp_range(line.range()))
-                .collect::<Vec<_>>()
-        } else {
-            vec![buffer.clamp_range(selection.range())]
-        };
-        for range in ranges {
+        for range in concrete_ranges(selection, buffer, tab_width) {
             let source_index = edits.len();
             edits.push(ConcreteReplacement {
                 range,
-                replacement: replacement_for_line(source_index),
+                replacement: replacement_for_line(source_index, range.start),
                 source_index,
                 main_preferred: selection_index == selection_set.main_index(),
             });
@@ -967,7 +765,7 @@ pub(super) fn paste_selection(
                     &document.buffer,
                     &before_selection_set,
                     tab_width,
-                    |index| lines.get(index).cloned().unwrap_or_default(),
+                    |index, _| lines.get(index).cloned().unwrap_or_default(),
                 );
 
                 return apply_concrete_replacements(
@@ -1113,7 +911,6 @@ fn apply_concrete_replacements_with_policy(
     }
 
     let delta = document.buffer.replace_range(span, &replacement_text);
-    let last_changed_line = delta.before_range.end.line.max(delta.after_range.end.line);
 
     if let Some(line_ending) = crate::core::document::detect_line_ending(&replacement_text) {
         document.line_ending = Some(line_ending);
@@ -1134,12 +931,24 @@ fn apply_concrete_replacements_with_policy(
     } else {
         document.set_selection_set(after_selection_set);
     }
+    finish_text_edit(document, before_selection_set, delta, allow_grouping)
+}
+
+/// Record an applied edit after the caller has positioned the selections.
+fn finish_text_edit(
+    document: &mut crate::core::Document,
+    before_selection_set: SelectionSet,
+    delta: EditDelta,
+    allow_grouping: bool,
+) -> bool {
     document.preferred_vertical_column = None;
 
     if delta.before_text == delta.after_text {
         return false;
     }
 
+    let first_changed_line = delta.before_range.start.line;
+    let last_changed_line = delta.before_range.end.line.max(delta.after_range.end.line);
     let transaction = EditTransaction {
         delta,
         before_selection: before_selection_set.main(),
@@ -1160,7 +969,7 @@ fn apply_concrete_replacements_with_policy(
         );
     }
 
-    document.refresh_text_lines(span.start.line, last_changed_line);
+    document.refresh_text_lines(first_changed_line, last_changed_line);
     true
 }
 

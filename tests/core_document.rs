@@ -91,6 +91,91 @@ fn loaded_document_uses_file_name_and_lowercase_extension_for_syntax() {
 }
 
 #[test]
+fn lua_indentation_ignores_alignment_and_isolated_spacing_errors() {
+    let text = "if enabled then
+  for i = 1, 3 do
+    if ok then
+      run()
+         odd()
+   odd()
+    end
+  end
+  log(message)
+                      :format(value)
+end
+";
+    let document = Document::from_path(DocumentId::new(1), "example.lua", text);
+    assert_eq!(document.decorations.settings.indent_width, 2);
+    let depths = |line| {
+        document
+            .decorations
+            .indent_guides
+            .iter()
+            .filter(|guide| guide.line == line)
+            .map(|guide| guide.depth)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(depths(2), [1]);
+    assert_eq!(depths(3), [1, 2]);
+    assert_eq!(depths(9), [1]);
+    assert_eq!(document.text(), text);
+    assert!(!document.is_dirty);
+    assert!(!document.can_undo());
+}
+
+#[test]
+fn mixed_indent_folds_and_guides_follow_visual_tab_stops() {
+    let text = "root\n  first\n    nested\n   left\n \t right\nend";
+    let document = Document::from_path(DocumentId::new(1), "mixed.txt", text);
+    assert_eq!(document.decorations.settings.indent_width, 2);
+    // Both siblings start at visual column three. A tab after one space
+    // advances by one column here, so the second sibling starts no new block.
+    assert!(
+        !document
+            .folds
+            .ranges()
+            .iter()
+            .any(|range| range.start_line == 3)
+    );
+    // Both lines share the same enclosing column, even with different prefixes.
+    let guides = &document.decorations.indent_guides;
+    for line in [3, 4] {
+        let columns: Vec<_> = guides
+            .iter()
+            .filter(|g| g.line == line)
+            .map(|g| g.column)
+            .collect();
+        assert_eq!(columns, [2]);
+    }
+}
+
+#[test]
+fn streamed_indentation_updates_wrapping_and_background_guides() {
+    use fragile_notepad::core::{DocumentLoadGeneration, document::analyze_document};
+    let generation = DocumentLoadGeneration::next();
+    let mut document = Document::loading(DocumentId::new(2), "example.lua", generation);
+    document.defer_analysis = true;
+    document.update_viewport_geometry(10, 34.0, 8.0);
+    document.set_word_wrap(true);
+    assert!(document.replace_loading_preview(generation, "a\tb\n  x\n ", true, 9, None));
+    assert!(document.replace_loading_preview(generation, "   y", false, 13, None));
+    assert_eq!(document.viewport.visible_row_to_document_line(1), Some(0));
+    assert!(document.complete_streaming_load(generation, TextEncoding::Utf8));
+    assert_eq!(document.viewport.visible_row_to_document_line(1), Some(1));
+    let (buffer, request) = document.analysis_request().unwrap();
+    assert_eq!(request.indent_width, 2);
+    assert!(document.apply_analysis(analyze_document(buffer, request)));
+    assert_eq!(
+        document.decorations.indent_guides,
+        [fragile_notepad::editor::IndentGuide {
+            line: 2,
+            depth: 1,
+            column: 2
+        }]
+    );
+}
+
+#[test]
 fn loaded_document_without_extension_uses_plain_text_syntax() {
     let document = Document::from_path(DocumentId::new(3), fixture_path("README"), "hello");
 

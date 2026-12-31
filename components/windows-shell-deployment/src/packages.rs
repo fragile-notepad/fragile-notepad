@@ -16,7 +16,7 @@ use windows::{
         },
         UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHCreateStreamOnFileEx},
     },
-    core::{Error, HRESULT, HSTRING, PWSTR, Result},
+    core::{Error, HSTRING, PWSTR, Result},
 };
 
 use crate::{
@@ -117,7 +117,7 @@ fn external_path(package: &Package) -> Result<PathBuf> {
 fn registration(package: &Package, user: String) -> Result<Registration> {
     let id = package.Id()?;
     Ok(Registration {
-        full_name: id.FullName()?.to_string(),
+        full_name: String::try_from(id.FullName()?)?,
         installed: PathBuf::from(package.InstalledPath()?.to_os_string()),
         external: external_path(package)?,
         users: vec![user],
@@ -133,10 +133,7 @@ fn conflict() -> Error {
 }
 
 fn busy() -> Error {
-    Error::new(
-        HRESULT::from_win32(ERROR_BUSY.0),
-        "Package deployment is pending",
-    )
+    Error::new(ERROR_BUSY.to_hresult(), "Package deployment is pending")
 }
 
 fn installed_users(manager: &PackageManager, full_name: &HSTRING) -> Result<Option<Registration>> {
@@ -151,14 +148,15 @@ fn installed_users(manager: &PackageManager, full_name: &HSTRING) -> Result<Opti
                 let sid = user.UserSecurityId()?;
                 let installed =
                     manager.FindPackageByUserSecurityIdPackageFullName(&sid, full_name)?;
+                let sid = String::try_from(sid)?;
                 if let Some(item) = &mut entry {
                     if item.external != external_path(&installed)? {
                         return Err(conflict());
                     }
                     item.healthy &= installed.Status()?.VerifyIsOK()?;
-                    item.users.push(sid.to_string());
+                    item.users.push(sid);
                 } else {
-                    entry = Some(registration(&installed, sid.to_string())?);
+                    entry = Some(registration(&installed, sid)?);
                 }
             }
             _ => return Err(busy()),

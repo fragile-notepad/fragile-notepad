@@ -8,7 +8,7 @@ use ::windows::{
             PropertiesSystem::GETPROPERTYSTOREFLAGS, SIATTRIBFLAGS, SIGDN,
         },
     },
-    core::IUnknown,
+    core::{ComObject, IUnknown},
 };
 use std::sync::{Arc, Mutex};
 
@@ -207,7 +207,7 @@ impl IShellItem_Impl for FakeItem_Impl {
 
 #[implement(IShellItemArray)]
 struct FakeArray {
-    items: Vec<IShellItem>,
+    items: Vec<ComObject<FakeItem>>,
     fail_count: bool,
     reported_count: Option<u32>,
 }
@@ -251,7 +251,7 @@ impl IShellItemArray_Impl for FakeArray_Impl {
     fn GetItemAt(&self, index: u32) -> Result<IShellItem> {
         self.items
             .get(index as usize)
-            .cloned()
+            .map(ComObject::to_interface)
             .ok_or_else(|| Error::from_hresult(E_INVALIDARG))
     }
     fn EnumItems(&self) -> Result<IEnumShellItems> {
@@ -264,13 +264,12 @@ fn selection(attributes: &[SFGAO_FLAGS]) -> (IShellItemArray, Arc<AtomicUsize>) 
     let items = attributes
         .iter()
         .map(|&attributes| {
-            FakeItem {
+            ComObject::new(FakeItem {
                 attributes,
                 fail_attributes: false,
                 name: OsString::from(r"C:\notes\a.txt"),
                 display_name_queries: queries.clone(),
-            }
-            .into()
+            })
         })
         .collect();
     (
@@ -340,13 +339,12 @@ fn state_only_accepts_nonempty_selections_of_filesystem_files() {
         assert!(unsafe { command.Invoke(&items, None) }.is_err());
     }
     let queries = Arc::new(AtomicUsize::new(0));
-    let item: IShellItem = FakeItem {
+    let item = ComObject::new(FakeItem {
         attributes: SFGAO_FILESYSTEM,
         fail_attributes: true,
         name: OsString::new(),
         display_name_queries: queries.clone(),
-    }
-    .into();
+    });
     let items: IShellItemArray = FakeArray {
         items: vec![item],
         fail_count: false,
@@ -364,13 +362,12 @@ fn state_only_accepts_nonempty_selections_of_filesystem_files() {
 fn invoke_rejects_a_relative_shell_path_before_launch() {
     let _guard = COM_TESTS.lock().unwrap();
     let command: IExplorerCommand = ExplorerCommand::new().into();
-    let item: IShellItem = FakeItem {
+    let item = ComObject::new(FakeItem {
         attributes: SFGAO_FILESYSTEM,
         fail_attributes: false,
         name: OsString::from("relative.txt"),
         display_name_queries: Arc::new(AtomicUsize::new(0)),
-    }
-    .into();
+    });
     let items: IShellItemArray = FakeArray {
         items: vec![item],
         fail_count: false,

@@ -256,9 +256,7 @@ pub(crate) fn module_path() -> Result<PathBuf> {
             return Ok(path);
         }
         if units.len() >= 32_768 {
-            return Err(Error::from_hresult(HRESULT::from_win32(
-                ERROR_FILENAME_EXCED_RANGE.0,
-            )));
+            return Err(Error::from_hresult(ERROR_FILENAME_EXCED_RANGE.to_hresult()));
         }
         units.resize((units.len() * 2).min(32_768), 0);
     }
@@ -266,14 +264,12 @@ pub(crate) fn module_path() -> Result<PathBuf> {
 
 fn executable_beside(module: &Path) -> Result<PathBuf> {
     if !module.is_absolute() {
-        return Err(Error::from_hresult(HRESULT::from_win32(
-            ERROR_BAD_PATHNAME.0,
-        )));
+        return Err(Error::from_hresult(ERROR_BAD_PATHNAME.to_hresult()));
     }
     module
         .parent()
         .map(|directory| directory.join(EXECUTABLE))
-        .ok_or_else(|| Error::from_hresult(HRESULT::from_win32(ERROR_BAD_PATHNAME.0)))
+        .ok_or_else(|| Error::from_hresult(ERROR_BAD_PATHNAME.to_hresult()))
 }
 
 /// Standard COM activation entry point; registration requires separate exports.

@@ -22,10 +22,10 @@ set(CPACK_DEBIAN_PACKAGE_SECTION editors)
 set(CPACK_DEBIAN_PACKAGE_PRIORITY optional)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
-# Winit and Softbuffer load windowing libraries dynamically, so ELF scanning
-# alone does not find all libraries needed to start the editor.
+# ELF scanning misses the windowing libraries and the D-Bus client that
+# the file picker loads dynamically.
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "desktop-file-utils, fontconfig, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, xdg-desktop-portal")
+    "desktop-file-utils, fontconfig, libdbus-1-3, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, xdg-desktop-portal")
 set(CPACK_DEBIAN_PACKAGE_SUGGESTS libvulkan1)
 
 set(CPACK_RPM_PACKAGE_LICENSE "BSD-3-Clause AND Apache-2.0 AND MIT AND OFL-1.1 AND CC-BY-3.0 AND CC-BY-4.0 AND LicenseRef-Fragile-Notepad-Artwork")
@@ -44,7 +44,7 @@ endif()
 set(libraries
     libX11.so.6 libX11-xcb.so.1 libxcb.so.1 libXcursor.so.1 libXi.so.6
     libXrandr.so.2 libxkbcommon.so.0 libxkbcommon-x11.so.0
-    libwayland-client.so.0 libwayland-cursor.so.0)
+    libwayland-client.so.0 libwayland-cursor.so.0 libdbus-1.so.3)
 set(requires desktop-file-utils fontconfig xdg-desktop-portal)
 foreach(library IN LISTS libraries)
     list(APPEND requires "${library}${library_suffix}")

@@ -12,7 +12,7 @@ use ::windows::{
         Foundation::{E_INVALIDARG, E_UNEXPECTED, ERROR_FILENAME_EXCED_RANGE},
         UI::Shell::UrlCreateFromPathW,
     },
-    core::{Error, HRESULT, HSTRING, PCWSTR, PWSTR, Result},
+    core::{Error, HSTRING, PCWSTR, PWSTR, Result},
 };
 
 pub(crate) const MAX_NATIVE_PATH_UNITS: usize = 32_767;
@@ -78,9 +78,7 @@ pub fn normal_path_units(path: &Path) -> Result<Vec<u16>> {
         }
     }
     if units.len() > MAX_NATIVE_PATH_UNITS {
-        return Err(Error::from_hresult(HRESULT::from_win32(
-            ERROR_FILENAME_EXCED_RANGE.0,
-        )));
+        return Err(Error::from_hresult(ERROR_FILENAME_EXCED_RANGE.to_hresult()));
     }
     Ok(units)
 }

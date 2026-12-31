@@ -1,2 +1,2 @@
 Pillow>=13.0.0,<14
-resvg-py==0.2.6
+resvg-py==0.6.0

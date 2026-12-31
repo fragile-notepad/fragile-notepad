@@ -53,6 +53,10 @@ These patches adapt Iced to Fragile Notepad's
 
 ## Application patches
 
+- Use tiny-skia 0.12 for software drawing and resvg 0.50 for SVGs so the
+  renderer and SVG loader share the same pixmap type. Enable `svgz` to keep
+  accepting gzip-compressed SVG data. Compile the icon atlas size and
+  standalone raster uploads only when the `image` feature is enabled.
 - Reset a replaced keyed child even when the list length stays the same.
   Settings categories and shortcut groups start at the top when switched and
   keep their scroll position when the same page redraws.

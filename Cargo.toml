@@ -15,10 +15,10 @@ futures = "0.3"
 iced = { path = "vendor/iced", default-features = false, features = ["tiny-skia", "tokio", "image-without-codecs", "canvas", "highlighter", "advanced", "web-colors", "linux-theme-detection", "x11", "wayland"] }
 iced_wgpu = { path = "vendor/iced/wgpu", optional = true, default-features = false }
 magika = "2.0.0-rc.1"
-rfd = "0.16"
+rfd = "0.18"
 regex = "1"
 ropey = "1"
-roxmltree = "0.20"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "sync", "io-util"] }
@@ -28,7 +28,7 @@ unicode-width = "0.2"
 wgpu = { version = "29", optional = true, default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "vulkan-portability"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization", "Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_System_Pipes", "Win32_System_IO", "Win32_Security_Authorization", "Win32_System_Console"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -41,7 +41,7 @@ url = "2.5"
 
 [dev-dependencies]
 iced_runtime = { path = "vendor/iced/runtime" }
-tiny-skia = "0.11"
+tiny-skia = "0.12"
 url = "2.5"
 
 [target.'cfg(windows)'.build-dependencies]

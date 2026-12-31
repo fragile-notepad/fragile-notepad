@@ -76,8 +76,9 @@ Outputs go to `dist/`, named by Cargo version, platform, and architecture.
 Linux creates DEB and RPM; add `-G DEB` or `-G RPM` to select one.
 The macOS image contains the app and an **Applications** shortcut.
 
-Build Linux on the oldest distribution you intend to support; packages retain
-its glibc requirements. File dialogs need the desktop's portal backend.
+Build Linux packages on the oldest distribution you intend to support to keep
+its glibc requirements. The file picker loads `libdbus-1.so.3` at runtime to
+reach the desktop's portal backend. Both packages declare this library explicitly.
 
 ### Default applications and document icons
 

@@ -7,10 +7,10 @@ use std::{
 
 use ::windows::{
     Win32::{
-        Foundation::{E_INVALIDARG, ERROR_FILENAME_EXCED_RANGE},
+        Foundation::{E_INVALIDARG, ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_FUNCTION},
         System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS},
     },
-    core::{Error, HRESULT, Result},
+    core::{Error, Result, WIN32_ERROR},
 };
 
 // Match the editor's single-instance IPC limit; never open a partial selection.
@@ -42,9 +42,7 @@ fn command_line(program: &OsStr, paths: &[OsString]) -> Result<Vec<u16>> {
 
 fn check_length(length: usize) -> Result<()> {
     if length >= MAX_COMMAND_LINE {
-        Err(Error::from_hresult(HRESULT::from_win32(
-            ERROR_FILENAME_EXCED_RANGE.0,
-        )))
+        Err(Error::from_hresult(ERROR_FILENAME_EXCED_RANGE.to_hresult()))
     } else {
         Ok(())
     }
@@ -97,7 +95,11 @@ pub(crate) fn launch(program: &Path, paths: &[OsString]) -> Result<()> {
         .creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0)
         .spawn()
         .map_err(|error| {
-            Error::from_hresult(HRESULT::from_win32(error.raw_os_error().unwrap_or(1) as u32))
+            let code = error
+                .raw_os_error()
+                .map(|code| WIN32_ERROR(code as u32))
+                .unwrap_or(ERROR_INVALID_FUNCTION);
+            Error::from_hresult(code.to_hresult())
         })?;
     // The editor owns its lifetime. Dropping Child only closes our process handles.
     drop(child);
@@ -189,7 +191,7 @@ mod tests {
         too_long.push("a");
         assert_eq!(
             command_line(program, &[too_long]).unwrap_err().code(),
-            HRESULT::from_win32(ERROR_FILENAME_EXCED_RANGE.0)
+            ERROR_FILENAME_EXCED_RANGE.to_hresult()
         );
     }
 

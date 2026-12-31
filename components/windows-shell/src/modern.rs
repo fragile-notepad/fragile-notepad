@@ -6,7 +6,7 @@ use std::{io, path::Path, thread};
 use ::windows::{
     Management::Deployment::PackageManager,
     Win32::Foundation::{E_INVALIDARG, E_UNEXPECTED, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE},
-    core::{Error, HRESULT, HSTRING, Result},
+    core::{Error, HSTRING, Result, WIN32_ERROR},
 };
 
 use crate::appx::{self, native_path::normal_path_units};
@@ -16,11 +16,11 @@ const PACKAGE_PUBLISHER: &str = env!("FRAGILE_SHELL_PUBLISHER");
 const PACKAGE_FILE: &str = concat!(env!("FRAGILE_SHELL_PACKAGE_NAME"), ".msix");
 
 fn io_error(error: io::Error, context: &str) -> Error {
-    let code = error.raw_os_error().unwrap_or(ERROR_GEN_FAILURE.0 as i32);
-    Error::new(
-        HRESULT::from_win32(code as u32),
-        format!("{context}: {error}"),
-    )
+    let code = error
+        .raw_os_error()
+        .map(|code| WIN32_ERROR(code as u32))
+        .unwrap_or(ERROR_GEN_FAILURE);
+    Error::new(code.to_hresult(), format!("{context}: {error}"))
 }
 
 // WinRT asynchronous deployment uses a blocking completion wait. A fresh MTA
@@ -54,7 +54,7 @@ pub(crate) fn register(dll: &Path) -> Result<()> {
     })?;
     if !metadata.is_file() {
         return Err(Error::new(
-            HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0),
+            ERROR_FILE_NOT_FOUND.to_hresult(),
             "The adjacent shell identity package is not a file",
         ));
     }
@@ -232,8 +232,7 @@ mod tests {
             .join("fragile_notepad_shell.dll");
         let code = register(&dll).unwrap_err().code();
         assert!(
-            code == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0)
-                || code == HRESULT::from_win32(ERROR_PATH_NOT_FOUND.0)
+            code == ERROR_FILE_NOT_FOUND.to_hresult() || code == ERROR_PATH_NOT_FOUND.to_hresult()
         );
     }
 }

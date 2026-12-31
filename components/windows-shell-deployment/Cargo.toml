@@ -9,7 +9,7 @@ description = "Install the optional Windows 11 Explorer command for Fragile Note
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101", features = [
     "ApplicationModel",
     "Management_Deployment",
     "Wdk_System_SystemServices",
@@ -36,7 +36,7 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [build-dependencies]
-roxmltree = "0.20"
+roxmltree = "0.21"
 
 [profile.release]
 panic = "abort"

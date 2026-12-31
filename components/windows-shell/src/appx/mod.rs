@@ -32,7 +32,7 @@ pub(crate) fn check(result: DeploymentResult) -> Result<()> {
         let text = result.ErrorText().unwrap_or_default();
         return Err(Error::new(
             code,
-            format!("AppX deployment {activity:?} {text}"),
+            format!("AppX deployment {activity:?} {}", text.display()),
         ));
     }
     Ok(())

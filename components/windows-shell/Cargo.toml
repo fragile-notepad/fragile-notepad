@@ -11,8 +11,8 @@ name = "fragile_notepad_shell"
 crate-type = ["cdylib"]
 
 [target.'cfg(windows)'.dependencies]
-windows-core = "0.62.2"
-windows = { version = "0.62.2", features = [
+windows-core = "0.101"
+windows = { version = "0.101", features = [
     "ApplicationModel",
     "Foundation",
     "Management_Deployment",
@@ -31,7 +31,7 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
-roxmltree = "0.20"
+roxmltree = "0.21"
 winresource = { version = "0.1", default-features = false }
 
 [profile.release]

@@ -17,6 +17,7 @@ use allocator::Allocator;
 // instead of 16 MiB per window; the measured animated scene grows to 8 MiB.
 // Existing layer growth and fragmentation still handle larger image sets.
 pub const DEFAULT_SIZE: u32 = 1024;
+#[cfg(feature = "image")]
 pub const ICON_SIZE: u32 = 256;
 pub const MAX_SIZE: u32 = 2048;
 
@@ -80,6 +81,7 @@ impl Atlas {
         }
     }
 
+    #[cfg(feature = "image")]
     pub fn standalone(&self, device: &wgpu::Device, size: u32) -> Self {
         Self::with_size(device, self.backend, self.texture_layout.clone(), size)
     }

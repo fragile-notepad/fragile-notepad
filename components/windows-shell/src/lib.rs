@@ -2,6 +2,8 @@
 //! This component is deliberately independent of the editor and its build.
 
 #[cfg(windows)]
+mod appx;
+#[cfg(windows)]
 mod launch;
 #[cfg(windows)]
 mod modern;

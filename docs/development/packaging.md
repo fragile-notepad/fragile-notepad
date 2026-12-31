@@ -12,7 +12,7 @@ Install CMake 3.24 or later with CPack and the tools below. The
 
 | Platform | Format | Additional packaging tools |
 | --- | --- | --- |
-| Windows x64 | NSIS `.exe` | NSIS 3.03 or later |
+| Windows x64 | NSIS `.exe` | NSIS 3.11 and the Windows SDK with `MakeAppx.exe` and `mt.exe` |
 | Debian and Ubuntu | `.deb` | `dpkg-dev` |
 | Fedora and openSUSE | `.rpm` | `rpm-build` |
 | macOS, Apple Silicon or Intel | `.dmg` | Xcode Command Line Tools, Homebrew Vulkan runtime |
@@ -38,6 +38,33 @@ Add `--no-default-features` for software-only builds. Assets are embedded.
 
 ## Build an installer
 
+### Windows x64
+
+Build the release editor first, then run the packaging script in PowerShell.
+
+```powershell
+.\scripts\packaging\build-windows.ps1
+```
+
+The [script](../../scripts/packaging/build-windows.ps1) writes
+`dist/fragile-notepad-<version>-windows-x64-setup.exe`. Use `-OutputDir` to
+change the destination or `-MakeAppx` to select a specific `MakeAppx.exe`.
+The unsigned MSIX, installer copy of the editor and both Explorer components
+are under `target/windows-shell/`. Use `target/release/` for portable builds.
+
+### Windows setup switches
+
+| Switch | Effect |
+| --- | --- |
+| `/AllUsers` | Install in `%ProgramFiles%\Fragile Notepad`. Interactive default. Requires administrator access. |
+| `/CurrentUser` | Install in `%LOCALAPPDATA%\Programs\Fragile Notepad`. Silent default. |
+| `/S` | Run silently. Elevate first for `/AllUsers`. |
+| `/Shell=1` | Enable the [Explorer command](../../components/windows-shell/README.md#windows-installer). With `/S /AllUsers` on Windows 11, this authorizes machine-wide trust of a self-signed certificate. |
+| `/Shell=0` | Disable the command. Omit `/Shell` to keep the previous choice on update. |
+| `/D=<path>` | Set the initial folder. Pass last, without quotes. |
+
+### Linux and macOS
+
 On macOS, [prepare the application](#create-a-macos-package) before running CPack.
 
 ```sh
@@ -47,8 +74,7 @@ cpack --config target/installer/CPackConfig.cmake -B dist
 
 Outputs go to `dist/`, named by Cargo version, platform, and architecture.
 Linux creates DEB and RPM; add `-G DEB` or `-G RPM` to select one.
-Windows setup requires administrator access. The macOS image contains the app
-and an **Applications** shortcut.
+The macOS image contains the app and an **Applications** shortcut.
 
 Build Linux on the oldest distribution you intend to support; packages retain
 its glibc requirements. File dialogs need the desktop's portal backend.
@@ -97,6 +123,17 @@ python scripts/check_package.py --executable /path/to/fragile-notepad
 Use `fragile-notepad.exe` on Windows. The checker uses isolated settings, checks
 the CLI, and requires a frame within 60 seconds. Headless Linux needs `xvfb-run -a`.
 
+### Check the Windows installer
+
+On a clean machine with 7-Zip and the build outputs, use elevated 64-bit
+Windows PowerShell. The script checks the installer contents and tests
+both scopes. Add `-Scope CurrentUser` to run without elevation.
+
+```powershell
+$setup = (Get-ChildItem dist/*-setup.exe).FullName
+.\scripts\packaging\check-windows.ps1 -Installer $setup -CheckBuild
+```
+
 ## Create a macOS package
 
 The script packages the app, CLI launcher, and Vulkan/MoltenVK runtime.
@@ -134,5 +171,5 @@ signatures and are not notarized, so downloaded apps can trigger OS warnings.
 
 ## Optional file-manager integrations
 
-Build and install the [native file-manager integrations](../../components/README.md)
-separately from the editor. Application archives exclude these components.
+Portable archives exclude [native file-manager integrations](../../components/README.md).
+Linux and macOS integrations require separate installation.

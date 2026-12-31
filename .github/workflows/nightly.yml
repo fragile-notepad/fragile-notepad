@@ -126,7 +126,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'scripts/*font_profiles*', 'scripts/font_families.py', 'scripts/requirements-font-profiles.txt') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-release-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'components/windows-shell*/Cargo.*', 'vendor/**', 'scripts/*font_profiles*', 'scripts/font_families.py', 'scripts/requirements-font-profiles.txt') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-release-
 
@@ -205,7 +205,10 @@ jobs:
       - name: Test Windows build
         if: runner.os == 'Windows'
         shell: pwsh
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -j 1 --manifest-path components/windows-shell/Cargo.toml --target-dir target/windows-shell -- --test-threads=1
 
       - name: Check Windows software-only build
         if: runner.os == 'Windows'
@@ -301,7 +304,19 @@ jobs:
         shell: bash
         run: python scripts/check_package.py dist/${{ matrix.archive }}
 
-      - name: Build native installers
+      - name: Build Windows installer with Explorer integration
+        if: runner.os == 'Windows'
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: ./scripts/packaging/build-windows.ps1
+
+      - name: Test Windows deployment tool with the unsigned template
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo test --locked -j 1 --manifest-path components/windows-shell-deployment/Cargo.toml --target-dir target/windows-shell -- --test-threads=1
+
+      - name: Build Linux and macOS installers
+        if: runner.os != 'Windows'
         env:
           CMAKE_GENERATOR: Ninja
         run: |
@@ -318,10 +333,10 @@ jobs:
           rpm --query --package --requires dist/*.rpm
           rpm --query --package --list dist/*.rpm
 
-      - name: Test Windows install and uninstall
+      - name: Check Windows installer contents, updates and removal without adding trust
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/packaging/check-windows.ps1 -Installer (Get-ChildItem dist/*-setup.exe).FullName
+        shell: powershell
+        run: ./scripts/packaging/check-windows.ps1 -CheckBuild -Installer (Get-ChildItem dist/*-setup.exe).FullName
 
       - name: Test macOS disk image
         if: runner.os == 'macOS'

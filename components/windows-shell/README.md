@@ -4,20 +4,40 @@
 
 This native DLL adds **Edit with Fragile Notepad** to Explorer for selected files.
 
-| Windows version | Registration method | Menu location |
-| --- | --- | --- |
-| Windows 11+ | Signed sparse MSIX package | Main context menu |
-| Earlier supported Windows | Current-user COM class and `ExplorerCommandHandler` | Classic context menu |
+## Windows installer
 
-## Requirements
+The command is optional and starts unchecked.
 
-- Windows 10 or later, matching the editor's Rust and operating-system baseline.
+| Setup choice | Menu location |
+| --- | --- |
+| Windows 11, **All users** | Main menu for the account running setup |
+| Windows 11, **Just for me** | **Show more options** |
+| Windows 10 or Windows Server | Classic menu |
+
+Use a protected local folder such as `%ProgramFiles%\Fragile Notepad` for
+the main menu. Setup needs administrator access and permission to trust
+a self-signed certificate in `LocalMachine\TrustedPeople` for **all users**.
+Setup destroys the private key after signing. This local certificate does
+not verify the installer's origin.
+Choose **No** to keep the editor without changing trust.
+
+Rerun setup with the same scope to repair the command or clear its checkbox
+to remove it. To switch from a machine-wide classic command to the main
+menu, remove the classic command first, then rerun setup. Uninstalling the
+**All users** copy removes the command for every account.
+
+## Manual installation
+
+### Requirements
+
+- Windows 10 or later.
 - Rust and the native build tools described in [Build the application](../../docs/development/building.md).
 - An installed `fragile-notepad.exe` in a stable drive or UNC directory.
 - A DLL build and registration host matching Explorer's native architecture.
-- On Windows 11+, a signed sparse MSIX package and the manifest's `Assets` files.
+- On Windows 11, an editor with the [package association](#windows-11-package-configuration),
+  the corresponding signed and trusted sparse MSIX and its `Assets` files.
 
-## Build and register
+### Build and register
 
 1. Build from the repository root on Windows:
 
@@ -48,21 +68,18 @@ This native DLL adds **Edit with Fragile Notepad** to Explorer for selected file
 
 ## Windows 11 package configuration
 
-Use [AppxManifest.xml](AppxManifest.xml) as the package manifest. Place the signed
-`FragileNotepad.ShellIntegration.msix` beside the DLL, together with the manifest's
-`Assets` files.
+The [Windows build](../../docs/development/packaging.md#windows-x64) embeds
+the identity from [AppxManifest.xml](AppxManifest.xml) in the installed editor.
+If set, `FRAGILE_SHELL_PUBLISHER` must match the XML publisher.
 
-| Setting | Required value |
-| --- | --- |
-| Manifest `ProcessorArchitecture` | The DLL's native Explorer architecture |
-| Manifest `Publisher` | The package-signing certificate's publisher |
-| Build environment `FRAGILE_SHELL_PUBLISHER` | The same publisher; defaults to `CN=Fragile Notepad` |
-| Package identity | Consistent across updates |
+Increase the four-part package version when changing the XML or logos.
+The [editor](../../Cargo.toml) and [DLL](Cargo.toml) have independent versions.
+Updating either alone reuses the signed package and certificate.
 
-Set `FRAGILE_SHELL_PUBLISHER` before the Cargo build when using a publisher other
-than the default. Prepare and sign the package manually before registration.
+For manual registration, place `FragileNotepad.ShellIntegration.msix` and
+`Assets/` beside the DLL. The DLL cannot sign the package or establish trust.
 
-## Remove the integration
+## Remove a manual installation
 
 1. Invoke `DllUnregisterServer` with a matching registration host before removing
    the installed files:

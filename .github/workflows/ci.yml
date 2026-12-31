@@ -53,7 +53,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'scripts/*font_profiles*', 'scripts/font_families.py', 'scripts/requirements-font-profiles.txt') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'components/windows-shell*/Cargo.*', 'vendor/**', 'scripts/*font_profiles*', 'scripts/font_families.py', 'scripts/requirements-font-profiles.txt') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
 
@@ -101,6 +101,50 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: .\scripts\ci.ps1
+
+      - name: Install Windows packaging tools
+        if: runner.os == 'Windows'
+        run: |
+          python -m pip install cmake==3.31.6 ninja
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          choco install nsis --yes --no-progress
+
+      - name: Build Windows release and installer
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          CMAKE_GENERATOR: Ninja
+        run: |
+          cargo build --release --locked -j 1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/packaging/build-windows.ps1
+
+      - name: Test Explorer DLL and deployment tool with the unsigned template
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($component in 'windows-shell', 'windows-shell-deployment') {
+            $manifest = "components/$component/Cargo.toml"
+            cargo fmt --manifest-path $manifest --check
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cargo clippy --locked -j 1 --manifest-path $manifest --target-dir target/windows-shell --all-targets
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cargo test --locked -j 1 --manifest-path $manifest --target-dir target/windows-shell -- --test-threads=1
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Check Windows installer contents, updates and removal without adding trust
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/packaging/check-windows.ps1 -CheckBuild -Installer (Get-ChildItem dist/*-setup.exe).FullName
+
+      - name: Upload Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fragile-notepad-windows-x64-setup
+          path: dist/*-setup.exe
+          if-no-files-found: error
 
       - name: Validate
         if: runner.os == 'Linux'

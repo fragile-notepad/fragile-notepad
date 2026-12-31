@@ -1,50 +1,19 @@
 //! Explicit current-user deployment for the Windows 11 context menu.
 //! Package registration is installer work and never runs in Explorer callbacks.
 
-use std::{
-    ffi::OsString,
-    io,
-    os::windows::ffi::{OsStrExt, OsStringExt},
-    path::{Component, Path, Prefix},
-    thread,
-};
+use std::{io, path::Path, thread};
 
 use ::windows::{
-    Foundation::Uri,
-    Management::Deployment::{AddPackageOptions, DeploymentResult, PackageManager},
-    Win32::{
-        Foundation::{
-            E_INVALIDARG, E_UNEXPECTED, ERROR_FILE_NOT_FOUND, ERROR_FILENAME_EXCED_RANGE,
-            ERROR_GEN_FAILURE,
-        },
-        System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-        UI::Shell::UrlCreateFromPathW,
-    },
-    core::{Error, HRESULT, HSTRING, PCWSTR, PWSTR, Result},
+    Management::Deployment::PackageManager,
+    Win32::Foundation::{E_INVALIDARG, E_UNEXPECTED, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE},
+    core::{Error, HRESULT, HSTRING, Result},
 };
 
-pub(crate) const PACKAGE_NAME: &str = "FragileNotepad.ShellIntegration";
-pub(crate) const PACKAGE_PUBLISHER: &str = match option_env!("FRAGILE_SHELL_PUBLISHER") {
-    Some(publisher) => publisher,
-    None => "CN=Fragile Notepad",
-};
-const PACKAGE_FILE: &str = "FragileNotepad.ShellIntegration.msix";
-const MAX_NATIVE_PATH_UNITS: usize = 32_767;
+use crate::appx::{self, native_path::normal_path_units};
 
-struct Apartment;
-
-impl Apartment {
-    fn multithreaded() -> Result<Self> {
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-        Ok(Self)
-    }
-}
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe { RoUninitialize() };
-    }
-}
+const PACKAGE_NAME: &str = env!("FRAGILE_SHELL_PACKAGE_NAME");
+const PACKAGE_PUBLISHER: &str = env!("FRAGILE_SHELL_PUBLISHER");
+const PACKAGE_FILE: &str = concat!(env!("FRAGILE_SHELL_PACKAGE_NAME"), ".msix");
 
 fn io_error(error: io::Error, context: &str) -> Error {
     let code = error.raw_os_error().unwrap_or(ERROR_GEN_FAILURE.0 as i32);
@@ -60,139 +29,12 @@ fn on_mta(action: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
     thread::Builder::new()
         .name("fragile-shell-deployment".into())
         .spawn(move || {
-            let _apartment = Apartment::multithreaded()?;
+            let _apartment = appx::Apartment::enter()?;
             action()
         })
         .map_err(|error| io_error(error, "Could not start shell package deployment"))?
         .join()
         .map_err(|_| Error::new(E_UNEXPECTED, "Shell package deployment worker panicked"))?
-}
-
-fn check_deployment(result: DeploymentResult) -> Result<()> {
-    let code = result.ExtendedErrorCode()?;
-    if code.is_err() {
-        let message = result.ErrorText().unwrap_or_default();
-        return Err(Error::new(code, message.to_string_lossy()));
-    }
-    Ok(())
-}
-
-// UrlCreateFromPathW accepts native UTF-16 but not verbatim path prefixes.
-// Only strip prefixes with equivalent ordinary drive/UNC path semantics.
-fn normal_path_units(path: &Path) -> Result<Vec<u16>> {
-    let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if units.contains(&0) || !path.is_absolute() {
-        return Err(Error::from_hresult(E_INVALIDARG));
-    }
-    let verbatim = units.starts_with(&[92, 92, 63, 92]);
-    if verbatim {
-        if units.contains(&(b'/' as u16)) {
-            return Err(Error::from_hresult(E_INVALIDARG));
-        }
-        units.drain(..4);
-        if units.len() >= 4
-            && units[..3]
-                .iter()
-                .zip([85u16, 78, 67])
-                .all(|(&unit, letter)| unit == letter || unit == letter + 32)
-            && units[3] == 92
-        {
-            units.splice(..4, [92, 92]);
-        }
-    }
-    let ordinary = OsString::from_wide(&units);
-    let ordinary = Path::new(&ordinary);
-    let unc = match ordinary.components().next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::Disk(_) => false,
-            Prefix::UNC(_, _) => true,
-            _ => return Err(Error::from_hresult(E_INVALIDARG)),
-        },
-        _ => return Err(Error::from_hresult(E_INVALIDARG)),
-    };
-    if !ordinary.is_absolute() {
-        return Err(Error::from_hresult(E_INVALIDARG));
-    }
-    if verbatim {
-        // Inspect raw components: Path::components can hide literal dot segments.
-        // Ordinary Win32 parsing must not trim names, interpret separators, or
-        // redirect verbatim files to DOS devices. A UNC host may end in a DNS dot.
-        let tail = &units[if unc { 2 } else { 3 }..];
-        let mut components = tail.split(|&unit| unit == b'\\' as u16).peekable();
-        let mut index = 0;
-        while let Some(component) = components.next() {
-            let host = unc && index == 0;
-            let filename = !unc || index >= 2;
-            if (component.is_empty() && components.peek().is_some())
-                || component.iter().any(|&unit| {
-                    unit < 32 || matches!(unit, 34 | 42 | 47 | 58 | 60 | 62 | 63 | 124)
-                })
-                || component
-                    .last()
-                    .is_some_and(|&unit| unit == b' ' as u16 || (unit == b'.' as u16 && !host))
-                || (filename && is_dos_device(component))
-            {
-                return Err(Error::from_hresult(E_INVALIDARG));
-            }
-            index += 1;
-        }
-    }
-    if units.len() > MAX_NATIVE_PATH_UNITS {
-        return Err(Error::from_hresult(HRESULT::from_win32(
-            ERROR_FILENAME_EXCED_RANGE.0,
-        )));
-    }
-    Ok(units)
-}
-
-fn is_dos_device(component: &[u16]) -> bool {
-    let stem = component.split(|&unit| unit == b'.' as u16).next().unwrap();
-    // Only classify reserved names; the original UTF-16 path stays unchanged.
-    let Ok(stem) = String::from_utf16(stem) else {
-        return false;
-    };
-    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|suffix| {
-            matches!(
-                suffix,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-}
-
-fn file_uri_string(path: &Path) -> Result<HSTRING> {
-    let mut input = normal_path_units(path)?;
-    // ASCII escaping needs at most three output units per input unit, plus
-    // the file scheme and terminating NUL. Unicode stays in native UTF-16.
-    let mut output = vec![0u16; input.len() * 3 + 16];
-    let mut capacity = output.len() as u32;
-    input.push(0);
-    unsafe {
-        UrlCreateFromPathW(
-            PCWSTR(input.as_ptr()),
-            PWSTR(output.as_mut_ptr()),
-            &mut capacity,
-            0,
-        )?;
-    }
-    let length = output
-        .iter()
-        .position(|&unit| unit == 0)
-        .ok_or_else(|| Error::from_hresult(E_UNEXPECTED))?;
-    if length == 0 {
-        return Err(Error::from_hresult(E_UNEXPECTED));
-    }
-    Ok(HSTRING::from_wide(&output[..length]))
-}
-
-fn file_uri(path: &Path) -> Result<Uri> {
-    Uri::CreateUri(&file_uri_string(path)?)
 }
 
 pub(crate) fn register(dll: &Path) -> Result<()> {
@@ -216,23 +58,18 @@ pub(crate) fn register(dll: &Path) -> Result<()> {
             "The adjacent shell identity package is not a file",
         ));
     }
-    on_mta(move || {
-        let manager = PackageManager::new()?;
-        let options = AddPackageOptions::new()?;
-        options.SetExternalLocationUri(&file_uri(&external)?)?;
-        check_deployment(
-            manager
-                .AddPackageByUriAsync(&file_uri(&package)?, &options)?
-                .join()?,
-        )
-    })
+    on_mta(move || appx::add(&package, &external))
 }
 
-pub(crate) fn unregister() -> Result<()> {
-    on_mta(|| {
+pub(crate) fn unregister(dll: &Path) -> Result<()> {
+    let external = dll
+        .parent()
+        .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?
+        .to_path_buf();
+    on_mta(move || {
         let manager = PackageManager::new()?;
-        // Empty SID means the calling user. Exact name and signing publisher
-        // keep removal scoped to this component, across package versions.
+        // The empty SID selects the calling user. Another installation can
+        // have the same package name and publisher at a different location.
         let packages = manager.FindPackagesByUserSecurityIdNamePublisher(
             &HSTRING::new(),
             &HSTRING::from(PACKAGE_NAME),
@@ -241,13 +78,16 @@ pub(crate) fn unregister() -> Result<()> {
         let iterator = packages.First()?;
         let mut names = Vec::new();
         while iterator.HasCurrent()? {
-            names.push(iterator.Current()?.Id()?.FullName()?);
+            let package = iterator.Current()?;
+            if Path::new(&package.EffectiveExternalPath()?.to_os_string()) == external {
+                names.push(package.Id()?.FullName()?);
+            }
             iterator.MoveNext()?;
         }
         // Snapshot before removal: mutating the deployment set must not affect
         // enumeration, and all enumeration errors must reach the caller.
         for name in names {
-            check_deployment(manager.RemovePackageAsync(&name)?.join()?)?;
+            appx::check(manager.RemovePackageAsync(&name)?.join()?)?;
         }
         Ok(())
     })
@@ -257,7 +97,13 @@ pub(crate) fn unregister() -> Result<()> {
 mod tests {
     use super::*;
     use ::windows::Win32::{Foundation::ERROR_PATH_NOT_FOUND, UI::Shell::PathCreateFromUrlW};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use ::windows::core::{PCWSTR, PWSTR};
+    use appx::native_path::{MAX_NATIVE_PATH_UNITS, file_uri, file_uri_string};
+    use std::{
+        ffi::OsString,
+        os::windows::ffi::OsStringExt,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     fn from_uri(uri: &HSTRING) -> OsString {
         let mut output = vec![0u16; MAX_NATIVE_PATH_UNITS + 1];

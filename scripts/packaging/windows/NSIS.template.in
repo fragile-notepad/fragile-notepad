@@ -1,0 +1,218 @@
+Unicode true
+RequestExecutionLevel user
+ManifestSupportedOS all
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+AllowSkipFiles off
+
+!include MUI2.nsh
+!include Integration.nsh
+!include x64.nsh
+!include WinVer.nsh
+!include WinCore.nsh
+
+!define APP "@CPACK_PACKAGE_INSTALL_DIRECTORY@"
+!define INST_DIR "@CPACK_TEMPORARY_DIRECTORY@"
+!define APP_KEY "Software\@CPACK_PACKAGE_VENDOR@\${APP}"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
+!define SHELL_DLL "fragile_notepad_shell.dll"
+!define DEPLOY "fragile-shell-deploy.exe"
+!define SHELL_SOURCE "@CPACK_FRAGILE_SHELL_DLL@"
+!define DEPLOY_SOURCE "@CPACK_FRAGILE_DEPLOY@"
+
+Name "${APP}"
+OutFile "@CPACK_TOPLEVEL_DIRECTORY@/@CPACK_OUTPUT_FILE_NAME@"
+!define MUI_ICON "@CPACK_NSIS_MUI_ICON@"
+!define MUI_UNICON "@CPACK_NSIS_MUI_ICON@"
+
+Var StartMenuFolder
+Var Scope
+Var MenuMode
+Var PreviousMenu
+Var PreviousDir
+Var ShellChoice
+Var WasSelected
+Var MenuDescription
+Var MenuAction
+Var MenuResult
+Var Deploy
+Var WaitingSetup
+
+Page custom ShowScope LeaveScope
+!insertmacro MUI_PAGE_LICENSE "@CPACK_FRAGILE_LICENSE@"
+!define MUI_COMPONENTSPAGE_SMALLDESC
+!insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_PRE DirectoryPage
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_STARTMENU Application $StartMenuFolder
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!addincludedir "@CPACK_FRAGILE_NSIS_DIR@"
+!macro SetupLanguage locale
+  !insertmacro MUI_LANGUAGE "${locale}"
+  !include /charset=UTF8 "languages\${locale}.nsh"
+!macroend
+
+; NSIS uses the first language when there is no match for the Windows UI.
+!insertmacro SetupLanguage English
+!insertmacro SetupLanguage SimpChinese
+!insertmacro SetupLanguage TradChinese
+!insertmacro SetupLanguage Japanese
+!insertmacro SetupLanguage Korean
+!insertmacro SetupLanguage French
+!insertmacro SetupLanguage German
+!insertmacro SetupLanguage SpanishInternational
+
+!macro Busy
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BusyFiles)" /SD IDCANCEL IDRETRY +3
+  SetErrorLevel 32
+  Quit
+!macroend
+
+; Check access before changing files or unregistering the Explorer command.
+!macro CheckFile file
+  ${DoWhile} ${FileExists} "$INSTDIR\${file}"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${file}" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      ${ExitDo}
+    ${EndIf}
+    !insertmacro Busy
+  ${Loop}
+!macroend
+
+; CPack runs a 32-bit NSIS stub. Sysnative reaches the x64 registration host.
+!macro RunMenuCommand flags mode
+  ClearErrors
+  ExecWait '"$WINDIR\Sysnative\regsvr32.exe" /s /n ${flags} /i:${mode} "$INSTDIR\${SHELL_DLL}"' $0
+  ${If} $0 != 0
+    SetErrors
+  ${EndIf}
+!macroend
+
+!macro RemoveShortcuts
+  ReadRegStr $0 SHCTX "${APP_KEY}" "Start Menu Folder"
+  StrCpy $1 $0 1
+  ${If} $0 != ""
+  ${AndIf} $1 != ">"
+    Delete "$SMPROGRAMS\$0\${APP}.lnk"
+    Delete "$SMPROGRAMS\$0\Uninstall.lnk"
+    RMDir "$SMPROGRAMS\$0"
+  ${EndIf}
+!macroend
+
+Section "${APP}" Editor
+  SectionIn RO
+  ${If} $PreviousDir == ""
+  ${AndIf} ${FileExists} "$INSTDIR\Uninstall.exe"
+    MessageBox MB_ICONSTOP "$(ExistingInstall)" /SD IDOK
+    Abort
+  ${EndIf}
+  Call BeforeCopy
+  SetOutPath "$INSTDIR"
+  @CPACK_NSIS_FULL_INSTALL@
+
+  ; Keep CPack's original 32-bit setup keys so existing installations update in place.
+  ClearErrors
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  WriteRegStr SHCTX "${APP_KEY}" "" "$INSTDIR"
+  ${If} $Scope == "AllUsers"
+    WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "$(DisplayAll)"
+  ${Else}
+    WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "$(DisplayCurrent)"
+  ${EndIf}
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "@CPACK_PACKAGE_VERSION@"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "Publisher" "@CPACK_PACKAGE_VENDOR@"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "URLInfoAbout" "@CPACK_PACKAGE_HOMEPAGE_URL@"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\fragile-notepad.exe"
+  WriteRegStr SHCTX "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoRepair" 1
+  @CPACK_NSIS_EXTRA_INSTALL_COMMANDS@
+  SetRegView 32
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP "$(RegistrationFailed)" /SD IDOK
+    Abort
+  ${EndIf}
+
+  ${If} $PreviousDir != ""
+    !insertmacro RemoveShortcuts
+  ${EndIf}
+  !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
+    CreateDirectory "$SMPROGRAMS\$StartMenuFolder"
+    CreateShortCut "$SMPROGRAMS\$StartMenuFolder\${APP}.lnk" "$INSTDIR\fragile-notepad.exe"
+    CreateShortCut "$SMPROGRAMS\$StartMenuFolder\Uninstall.lnk" "$INSTDIR\Uninstall.exe"
+  !insertmacro MUI_STARTMENU_WRITE_END
+  WriteRegStr SHCTX "${APP_KEY}" "Start Menu Folder" "$StartMenuFolder"
+  ${NotifyShell_AssocChanged}
+SectionEnd
+
+Section /o "$(ClassicMenu)" Explorer
+  ${If} $MenuMode != "modern-machine"
+    SetOutPath "$INSTDIR"
+    File /oname=${SHELL_DLL} "${SHELL_SOURCE}"
+    !insertmacro RunMenuCommand "" $MenuMode
+    ${If} ${Errors}
+      ${If} $PreviousMenu == ""
+        Delete "$INSTDIR\${SHELL_DLL}"
+      ${EndIf}
+      MessageBox MB_ICONSTOP "$(LegacyFailed)" /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    WriteRegStr SHCTX "${APP_KEY}" "ExplorerMenu" "$MenuMode"
+  ${EndIf}
+SectionEnd
+
+!include /charset=UTF8 "explorer.nsh"
+
+Section -ApplyMenu
+  ${If} $MenuMode == "modern-machine"
+    Call ApplyMenu
+  ${ElseIfNot} ${SectionIsSelected} ${Explorer}
+  ${AndIf} $PreviousMenu != ""
+    !insertmacro RemoveClassic
+  ${EndIf}
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${Editor} "$(EditorDescription)"
+  !insertmacro MUI_DESCRIPTION_TEXT ${Explorer} "$MenuDescription"
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+Section Uninstall
+  !insertmacro ReadPreviousMenu
+  ${If} $Scope == "AllUsers"
+  ${AndIf} $PreviousMenu == "modern-machine"
+    !insertmacro RunWhenIdle "uninstall"
+    ${If} $MenuResult != 0
+      MessageBox MB_ICONSTOP "$(RemoveFailed)" /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    Delete "$INSTDIR\${DEPLOY}"
+  ${Else}
+    !insertmacro CheckFile "fragile-notepad.exe"
+    ${If} $PreviousMenu != ""
+      !insertmacro CheckFile "${SHELL_DLL}"
+      !insertmacro RemoveClassic
+    ${EndIf}
+  ${EndIf}
+  !insertmacro RemoveShortcuts
+  DeleteRegKey SHCTX "${UNINSTALL_KEY}"
+  DeleteRegKey SHCTX "${APP_KEY}"
+  DeleteRegKey /ifempty SHCTX "Software\@CPACK_PACKAGE_VENDOR@"
+  @CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS@
+  ${NotifyShell_AssocChanged}
+  @CPACK_NSIS_DELETE_FILES@
+  @CPACK_NSIS_DELETE_DIRECTORIES@
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+SectionEnd
+
+!include /charset=UTF8 "scope.nsh"

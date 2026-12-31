@@ -1,5 +1,4 @@
 use super::*;
-use ::windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegGetValueW};
 use std::{
     ffi::OsString,
     os::windows::ffi::OsStringExt,
@@ -71,6 +70,24 @@ fn read(root: &Key, subkey: &str, name: &str) -> Result<OsString> {
 }
 
 #[test]
+fn setup_only_registers_classic_commands_through_the_dll() {
+    assert_eq!(classic_root("classic-machine").unwrap(), HKEY_LOCAL_MACHINE);
+    assert_eq!(classic_root("classic-user").unwrap(), HKEY_CURRENT_USER);
+    assert_eq!(
+        unsafe { DllInstall(true.into(), ::windows::core::w!("modern-user")) },
+        E_INVALIDARG
+    );
+    assert_eq!(
+        unsafe { DllInstall(true.into(), ::windows::core::w!("modern-machine")) },
+        E_INVALIDARG
+    );
+    assert_eq!(
+        unsafe { DllInstall(false.into(), PCWSTR::null()) },
+        E_INVALIDARG
+    );
+}
+
+#[test]
 fn registration_updates_native_values_and_removal_preserves_other_commands() {
     let sandbox = TestRegistry::new();
     let other = Key::create(sandbox.root.0, r"*\shell\Other.Editor").unwrap();
@@ -111,8 +128,11 @@ fn registration_updates_native_values_and_removal_preserves_other_commands() {
     let moved = Path::new(r"D:\Moved Editor\fragile_notepad_shell.dll");
     register_at(&sandbox.root, moved).unwrap();
     assert_eq!(read(&sandbox.root, &server, "").unwrap(), moved.as_os_str());
-    unregister_at(&sandbox.root).unwrap();
-    unregister_at(&sandbox.root).unwrap();
+    unregister_at(&sandbox.root, dll).unwrap();
+    assert_eq!(read(&sandbox.root, &server, "").unwrap(), moved.as_os_str());
+    assert_eq!(read(&sandbox.root, VERB_KEY, "MUIVerb").unwrap(), TITLE);
+    unregister_at(&sandbox.root, moved).unwrap();
+    unregister_at(&sandbox.root, moved).unwrap();
     assert!(read(&sandbox.root, &server, "").is_err());
     assert!(read(&sandbox.root, VERB_KEY, "MUIVerb").is_err());
     assert_eq!(read(&sandbox.root, r"*\shell", "").unwrap(), "Other.Editor");
@@ -153,9 +173,12 @@ fn earlier_windows_registers_only_the_classic_backend() {
     )
     .unwrap();
     assert_eq!(read(&sandbox.root, VERB_KEY, "MUIVerb").unwrap(), TITLE);
-    unregister_for(MenuGeneration::Legacy, &sandbox.root, || {
-        panic!("earlier Windows must not use modern package removal")
-    })
+    unregister_for(
+        MenuGeneration::Legacy,
+        &sandbox.root,
+        Path::new(r"C:\Editor\fragile_notepad_shell.dll"),
+        || panic!("earlier Windows must not use modern package removal"),
+    )
     .unwrap();
     assert!(read(&sandbox.root, VERB_KEY, "MUIVerb").is_err());
 }
@@ -221,13 +244,10 @@ fn modern_deployment_failure_never_installs_a_classic_fallback() {
 fn modern_removal_also_cleans_old_registry_keys_and_preserves_failure() {
     use ::windows::Win32::Foundation::E_FAIL;
     let sandbox = TestRegistry::new();
-    register_at(
-        &sandbox.root,
-        Path::new(r"C:\Editor\fragile_notepad_shell.dll"),
-    )
-    .unwrap();
+    let dll = Path::new(r"C:\Editor\fragile_notepad_shell.dll");
+    register_at(&sandbox.root, dll).unwrap();
     let mut removed = false;
-    let result = unregister_for(MenuGeneration::Modern, &sandbox.root, || {
+    let result = unregister_for(MenuGeneration::Modern, &sandbox.root, dll, || {
         removed = true;
         Err(Error::from_hresult(E_FAIL))
     });

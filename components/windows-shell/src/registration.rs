@@ -1,19 +1,19 @@
-//! Explicit current-user registration, selecting the native menu by OS version.
+//! Explorer registration for standalone use and the Windows installer.
 #![allow(non_snake_case)]
 
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
 
 use ::windows::{
     Win32::{
-        Foundation::{E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, S_OK},
+        Foundation::{E_INVALIDARG, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_PATH_NOT_FOUND},
         System::Registry::{
-            HKEY, HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-            REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, RegCloseKey, RegCreateKeyExW,
-            RegDeleteTreeW, RegSetValueExW,
+            HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_WOW64_32KEY,
+            KEY_WOW64_64KEY, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_SZ,
+            RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
         },
         UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify},
     },
-    core::{Error, HRESULT, PCWSTR, Result},
+    core::{BOOL, Error, HRESULT, PCWSTR, Result},
 };
 
 use crate::{
@@ -24,8 +24,7 @@ use crate::{
 
 const VERB_KEY: &str = r"*\shell\FragileNotepad.Edit";
 
-// Registry access follows the DLL/registration host architecture. The future
-// installer must distribute the native Explorer build and use a matching host.
+// The registration host and DLL must match Explorer's architecture.
 const REGISTRY_VIEW: REG_SAM_FLAGS = if cfg!(target_pointer_width = "64") {
     KEY_WOW64_64KEY
 } else {
@@ -64,8 +63,31 @@ impl Key {
         unsafe { RegSetValueExW(self.0, PCWSTR(name.as_ptr()), None, REG_SZ, Some(&bytes)).ok() }
     }
 
-    fn remove(&self, name: &str) -> Result<()> {
-        remove_tree(self.0, name)
+    fn matches(&self, subkey: &str, name: &str, expected: &OsStr) -> Result<bool> {
+        let subkey = wide(OsStr::new(subkey))?;
+        let name = wide(OsStr::new(name))?;
+        let expected = wide(expected)?;
+        let mut value = vec![0u16; expected.len()];
+        let mut bytes = size_of_val(value.as_slice()) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(name.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(value.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if matches!(
+            status,
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_MORE_DATA
+        ) {
+            return Ok(false);
+        }
+        status.ok()?;
+        Ok(bytes as usize == size_of_val(value.as_slice()) && value == expected)
     }
 }
 
@@ -118,11 +140,17 @@ fn register_at(classes: &Key, dll: &Path) -> Result<()> {
     verb.set("NeverDefault", OsStr::new(""))
 }
 
-fn unregister_at(classes: &Key) -> Result<()> {
-    // Attempt both removals, preserving the first error if either fails.
-    let verb = classes.remove(VERB_KEY);
-    let class = classes.remove(&class_key());
-    verb.and(class)
+fn unregister_at(classes: &Key, dll: &Path) -> Result<()> {
+    // Another copy may have taken over this CLSID since installation.
+    let class = class_key();
+    if !classes.matches(&format!("{class}\\InprocServer32"), "", dll.as_os_str())? {
+        return Ok(());
+    }
+    let handler = format!("{{{COMMAND_CLSID:?}}}");
+    if classes.matches(VERB_KEY, "ExplorerCommandHandler", OsStr::new(&handler))? {
+        remove_tree(classes.0, VERB_KEY)?;
+    }
+    remove_tree(classes.0, &class)
 }
 
 fn register_for(
@@ -138,7 +166,7 @@ fn register_for(
             // A successful modern registration replaces the old classic verb.
             // Keep it intact if package deployment fails, and never silently
             // install a classic fallback on Windows 11.
-            unregister_at(classes)
+            unregister_at(classes, dll)
         }
     }
 }
@@ -146,6 +174,7 @@ fn register_for(
 fn unregister_for(
     generation: MenuGeneration,
     classes: &Key,
+    dll: &Path,
     unregister_modern: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let modern = match generation {
@@ -154,7 +183,7 @@ fn unregister_for(
     };
     // Also clean up the component's old registry keys after an OS upgrade or
     // an earlier classic installation, even if modern removal reports an error.
-    let legacy = unregister_at(classes);
+    let legacy = unregister_at(classes, dll);
     modern.and(legacy)
 }
 
@@ -168,46 +197,57 @@ fn remove_tree(parent: HKEY, name: &str) -> Result<()> {
     }
 }
 
-fn notify_shell() {
-    unsafe {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+fn change_menu(root: HKEY, menu: MenuGeneration, install: bool) -> Result<()> {
+    let dll = module_path()?;
+    let classes = Key::create(root, r"Software\Classes")?;
+    if install {
+        register_for(menu, &classes, &dll, || modern::register(&dll))?;
+    } else {
+        unregister_for(menu, &classes, &dll, || modern::unregister(&dll))?;
     }
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    Ok(())
 }
 
-/// Explicit current-user registration: sparse package on Windows 11+, classic
-/// registry verb on earlier versions. Does not run when the DLL is loaded.
+/// Standalone registration uses the current user's native menu.
 #[unsafe(no_mangle)]
 pub extern "system" fn DllRegisterServer() -> HRESULT {
-    let result = (|| {
-        let generation = current_menu_generation()?;
-        let dll = module_path()?;
-        let classes = Key::create(HKEY_CURRENT_USER, r"Software\Classes")?;
-        register_for(generation, &classes, &dll, || modern::register(&dll))
-    })();
-    match result {
-        Ok(()) => {
-            notify_shell();
-            S_OK
-        }
-        Err(error) => error.code(),
+    current_menu_generation()
+        .and_then(|menu| change_menu(HKEY_CURRENT_USER, menu, true))
+        .into()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn DllUnregisterServer() -> HRESULT {
+    current_menu_generation()
+        .and_then(|menu| change_menu(HKEY_CURRENT_USER, menu, false))
+        .into()
+}
+
+fn classic_root(name: &str) -> Result<HKEY> {
+    match name {
+        "classic-user" => Ok(HKEY_CURRENT_USER),
+        "classic-machine" => Ok(HKEY_LOCAL_MACHINE),
+        _ => Err(Error::from_hresult(E_INVALIDARG)),
     }
 }
 
-/// Explicit current-user removal with the matching OS backend and legacy cleanup.
+/// Setup uses regsvr32 /n /i for the classic menu only. The deployment
+/// tool handles the Windows 11 package for the original desktop user.
+///
+/// # Safety
+/// A non-null command must point to a terminated UTF-16 string.
 #[unsafe(no_mangle)]
-pub extern "system" fn DllUnregisterServer() -> HRESULT {
-    let result = (|| {
-        let generation = current_menu_generation()?;
-        let classes = Key::create(HKEY_CURRENT_USER, r"Software\Classes")?;
-        unregister_for(generation, &classes, modern::unregister)
-    })();
-    match result {
-        Ok(()) => {
-            notify_shell();
-            S_OK
-        }
-        Err(error) => error.code(),
+pub unsafe extern "system" fn DllInstall(install: BOOL, command: PCWSTR) -> HRESULT {
+    if command.is_null() {
+        return E_INVALIDARG;
     }
+    let Ok(name) = (unsafe { command.to_string() }) else {
+        return E_INVALIDARG;
+    };
+    classic_root(&name)
+        .and_then(|root| change_menu(root, MenuGeneration::Legacy, install.as_bool()))
+        .into()
 }
 
 #[cfg(test)]

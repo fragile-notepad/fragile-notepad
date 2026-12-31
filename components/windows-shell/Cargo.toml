@@ -30,6 +30,10 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_PropertiesSystem",
 ] }
 
+[target.'cfg(windows)'.build-dependencies]
+roxmltree = "0.20"
+winresource = { version = "0.1", default-features = false }
+
 [profile.release]
 panic = "abort"
 strip = true

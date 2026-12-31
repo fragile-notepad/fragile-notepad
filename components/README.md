@@ -9,16 +9,14 @@ platform's file manager. Each launches the separately installed editor with
 
 ## Build and installation
 
-Application builds, CI, and [packages](../docs/development/packaging.md) exclude
-these components. Build and install them separately using the platform guides
-below.
+Only the [Windows installer](../docs/development/packaging.md#windows-x64)
+includes an optional file-manager component.
 
 | Platform | Component | Installation guide |
 | --- | --- | --- |
-| Windows | Explorer command DLL; Windows 11+ main menu or earlier Windows classic menu | [Windows Explorer](windows-shell/README.md) |
+| Windows | Explorer command DLL for the classic menu or Windows 11 main menu | [Windows Explorer](windows-shell/README.md) |
 | Linux | Nautilus API 4 extension and Dolphin service menu | [Linux file managers](linux-shell/README.md) |
 | macOS | Finder Services bundle | [macOS Finder](macos-shell/README.md) |
 
-Build and install the [editor](../docs/development/building.md) before installing
-a component. Keep the editor at a stable path; moving it requires updating the
-integration.
+For manual installation, install the [editor](../docs/development/building.md)
+first and keep it at a stable path.

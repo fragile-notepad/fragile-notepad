@@ -12,7 +12,7 @@ prereleases.
 
 | Platform | Install |
 | --- | --- |
-| Windows x64 | Run `*-setup.exe`, then open Fragile Notepad from the Start menu. Setup requires administrator access. |
+| Windows x64 | Run `*-setup.exe`. Choose **All users** (requires administrator access) or **Just for me**. [Explorer integration](../components/windows-shell/README.md#windows-installer) is optional. |
 | Debian / Ubuntu | Run `sudo apt install ./fragile-notepad-*.deb`. |
 | Fedora | Run `sudo dnf install ./fragile-notepad-*.rpm`. |
 | openSUSE | Run `sudo zypper install ./fragile-notepad-*.rpm`. |

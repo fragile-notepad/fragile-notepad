@@ -81,6 +81,11 @@ def generate():
     large = render("app", 1024)
     large.save(output / "app.png")
     large.save(output / "app.icns")
+    # The sparse Windows package refers to these logos beside the editor.
+    logos = output / "Assets"
+    logos.mkdir(exist_ok=True)
+    for name, size in (("StoreLogo", 50), ("Square44x44Logo", 44), ("Square150x150Logo", 150)):
+        render("app", size).save(logos / f"{name}.png")
 
 
 if __name__ == "__main__":

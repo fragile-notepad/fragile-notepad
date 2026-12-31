@@ -46,6 +46,7 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
         tab_list_query,
         go_to_line_prompt,
         file_status,
+        path_copy_feedback,
         active_outline_state,
     } = model;
     let active_document = workspace.active_document_in(editor_window);
@@ -209,7 +210,7 @@ pub(crate) fn view<'a>(model: WorkbenchView<'a>) -> Element<'a, Message> {
 
     workbench.push(Row::from_vec(main_area).height(Fill).width(Fill).into());
     workbench.push(raster_cache::cached(
-        status_bar::view(active_document, settings, file_status),
+        status_bar::view_with_feedback(active_document, settings, file_status, path_copy_feedback),
         retain,
     ));
     let shell = container(background::shell(Column::from_vec(workbench)))

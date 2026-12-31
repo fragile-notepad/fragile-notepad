@@ -262,6 +262,8 @@ message_catalog! {
     }
     Files(FileMessage) {
         TabContextAction(arg0: DocumentId, arg1: TabContextAction) => Reject,
+        PathCopyFinished(document: DocumentId, started: Instant, result: ClipboardWriteResult) => Defer,
+        ClearPathCopy(document: DocumentId, started: Instant) => Defer,
         TabSelected(arg0: DocumentId) => Reject,
         TabClosed(arg0: DocumentId) => Reject,
         ResumeDocumentClose(arg0: DocumentId) => Defer,

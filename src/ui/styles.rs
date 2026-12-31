@@ -1,3 +1,4 @@
+use super::view_model::PathCopyFeedback;
 use iced::widget::{button, container, text, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
@@ -1073,13 +1074,27 @@ pub fn status_segment(theme: &Theme) -> container::Style {
     }
 }
 
-pub fn status_path(theme: &Theme) -> container::Style {
-    let palette = VisualPalette::from_theme(theme);
-
-    container::Style {
-        background: None,
-        text_color: Some(palette.text),
-        ..container::Style::default()
+pub(super) fn status_path(
+    feedback: Option<PathCopyFeedback>,
+    intensity: f32,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let palette = VisualPalette::from_theme(theme);
+        let hover =
+            (status == button::Status::Hovered).then(|| palette.selected.mix(palette.chrome, 0.2));
+        let tint = |color| Some(hover.unwrap_or(palette.chrome).mix(color, 0.5 * intensity));
+        let background = match (status, feedback) {
+            (button::Status::Pressed, _) => Some(palette.selected.mix(palette.border, 0.35)),
+            (_, Some(PathCopyFeedback::Copied(_))) => tint(palette.success_soft),
+            (_, Some(PathCopyFeedback::Failed(_))) => tint(palette.danger_soft),
+            (_, None) => hover,
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: palette.text,
+            border: border(0.0, Color::TRANSPARENT, 3.0),
+            ..Default::default()
+        }
     }
 }
 

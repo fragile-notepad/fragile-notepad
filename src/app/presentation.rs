@@ -4,6 +4,7 @@ use super::{
     App, rendering,
     windowing::{managed::ManagedWindow, title::Title},
 };
+use crate::ui::view_model::PathCopyFeedback;
 use crate::{message::Message, ui};
 use iced::{Element, Theme, window};
 
@@ -23,10 +24,17 @@ impl App {
             && search_window.is(window_id)
         {
             search_window.view(&self.search_dialog)
-        } else if let Some(ui) = &editor_ui {
+        } else if let (Some(editor_window), Some(ui)) = (editor_id, &editor_ui) {
+            let active_document = self.workspace.active_document_in(editor_window);
+            let path_copy_feedback = active_document
+                .and_then(|document| self.files.path_copy_result(document))
+                .map(|(started, result)| match result {
+                    Ok(()) => PathCopyFeedback::Copied(started),
+                    Err(_) => PathCopyFeedback::Failed(started),
+                });
             ui::workbench::view(ui::view_model::WorkbenchView {
                 workspace: &self.workspace,
-                editor_window: editor_id.unwrap(),
+                editor_window,
                 find: ui.find,
                 settings: &self.settings,
                 is_find_visible: *ui.is_find_visible,
@@ -68,9 +76,8 @@ impl App {
                     }
                 }),
                 file_status: ui.file_status.as_deref(),
-                active_outline_state: self
-                    .workspace
-                    .active_document_in(editor_id.unwrap())
+                path_copy_feedback,
+                active_outline_state: active_document
                     .and_then(|d| self.outline_parsing.state_for(d)),
             })
         } else {

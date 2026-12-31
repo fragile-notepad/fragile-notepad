@@ -1,11 +1,19 @@
 use super::*;
-use crate::core::DocumentId;
 use crate::editor::{EditorPosition, EditorSelection, SelectionSet};
 use iced::advanced::graphics::core::shell::Waker;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::{Id, Operation, Tree};
-use iced::advanced::{Layout, Shell, layout, mouse};
+use iced::advanced::{Layout, Renderer as _, Shell, layout, mouse};
 use iced::{Color, Event, Point, Rectangle, Renderer, Size, Vector, window};
+use std::time::Instant;
+
+fn software_renderer() -> Renderer {
+    futures::executor::block_on(<Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    ))
+    .expect("software renderer")
+}
 
 #[test]
 fn document_status_distinguishes_unsaved_missing_changed_and_failed_files() {
@@ -13,7 +21,7 @@ fn document_status_distinguishes_unsaved_missing_changed_and_failed_files() {
     let mut document = Document::untitled(DocumentId::new(1));
     for dirty in [false, true] {
         document.is_dirty = dirty;
-        let data = StatusBarData::new(&document, &settings, None);
+        let data = StatusBarData::new(&document, &settings, None, None);
         assert_eq!(data.document_status, "Not saved");
         assert_eq!(data.tone, StatusTone::Warning);
     }
@@ -29,14 +37,14 @@ fn document_status_distinguishes_unsaved_missing_changed_and_failed_files() {
         ),
     ] {
         document.disk_state = state;
-        let data = StatusBarData::new(&document, &settings, None);
+        let data = StatusBarData::new(&document, &settings, None, None);
         assert_eq!(data.document_status, label);
         assert_eq!(data.tone, tone);
     }
     document.disk_state = DiskState::Current;
     document.mark_clean();
     assert_eq!(
-        StatusBarData::new(&document, &settings, None).document_status,
+        StatusBarData::new(&document, &settings, None, None).document_status,
         "Saved"
     );
 
@@ -50,6 +58,7 @@ fn document_status_distinguishes_unsaved_missing_changed_and_failed_files() {
         &failed,
         &settings,
         Some("Open failed: file or folder not found"),
+        None,
     );
     assert_eq!(data.document_status, "Load failed");
     assert_eq!(data.tone, StatusTone::Danger);
@@ -85,7 +94,7 @@ fn cursor_column_follows_detected_indentation() {
     let mut document = Document::from_path(DocumentId::new(1), "example.lua", "a\tb\n  c\n    d");
     let caret = EditorPosition::new(0, 2);
     document.set_main_selection(EditorSelection::new(caret, caret));
-    let data = StatusBarData::new(&document, &EditorSettings::default(), None);
+    let data = StatusBarData::new(&document, &EditorSettings::default(), None, None);
     assert_eq!(data.cursor, "Ln 1, Col 3");
 }
 
@@ -94,7 +103,7 @@ fn selection_summary_distinguishes_a_caret_selected_text_and_multiple_cursors() 
     let mut document = Document::from_path(DocumentId::new(1), "notes.txt", "hello");
     let settings = EditorSettings::default();
     assert!(
-        StatusBarData::new(&document, &settings, None)
+        StatusBarData::new(&document, &settings, None, None)
             .selection
             .is_none()
     );
@@ -103,7 +112,7 @@ fn selection_summary_distinguishes_a_caret_selected_text_and_multiple_cursors() 
     let end = EditorPosition::new(0, 5);
     document.set_main_selection(EditorSelection::new(start, end));
     assert_eq!(
-        StatusBarData::new(&document, &settings, None)
+        StatusBarData::new(&document, &settings, None, None)
             .selection
             .as_deref(),
         Some("1 selection"),
@@ -117,7 +126,7 @@ fn selection_summary_distinguishes_a_caret_selected_text_and_multiple_cursors() 
         0,
     ));
     assert_eq!(
-        StatusBarData::new(&document, &settings, None)
+        StatusBarData::new(&document, &settings, None, None)
             .selection
             .as_deref(),
         Some("2 cursors"),
@@ -130,7 +139,7 @@ fn selection_summary_distinguishes_a_caret_selected_text_and_multiple_cursors() 
         0,
     ));
     assert_eq!(
-        StatusBarData::new(&document, &settings, None)
+        StatusBarData::new(&document, &settings, None, None)
             .selection
             .as_deref(),
         Some("2 selections"),
@@ -157,33 +166,28 @@ fn send(
     renderer: &Renderer,
     event: Event,
     cursor: mouse::Cursor,
-) -> Vec<Message> {
+) -> (Vec<Message>, window::RedrawRequest) {
     let mut messages = Vec::new();
+    let mut shell = Shell::new(&window::Headless, Waker::noop(), &mut messages);
     element.as_widget_mut().update(
         tree,
         &event,
         Layout::new(node),
         cursor,
         renderer,
-        &mut Shell::new(&window::Headless, Waker::noop(), &mut messages),
+        &mut shell,
         &Rectangle::with_size(node.size()),
     );
-    messages
+    let redraw = shell.redraw_request();
+    (messages, redraw)
 }
 
 #[test]
 fn resizing_keeps_labels_inside_the_bar_and_status_actions_work() {
     let _guard = crate::font_system_test_guard();
-    let renderer = futures::executor::block_on(<Renderer as Headless>::new(
-        renderer::Settings::default(),
-        Some("tiny-skia"),
-    ))
-    .expect("software renderer");
-    let document = Document::from_path(
-        DocumentId::new(1),
-        "projects/notes/日本語/a-very-long-document-name-that-needs-shortening.txt",
-        "hello\r\nworld",
-    );
+    let renderer = software_renderer();
+    let path = "projects/notes/日本語/a-very-long-document-name-that-needs-shortening.txt";
+    let document = Document::from_path(DocumentId::new(1), path, "hello\r\nworld");
     let settings = EditorSettings {
         word_wrap: false,
         ..EditorSettings::default()
@@ -203,7 +207,7 @@ fn resizing_keeps_labels_inside_the_bar_and_status_actions_work() {
             &mut tree,
             &node,
             &renderer,
-            Event::Window(window::Event::RedrawRequested(std::time::Instant::now())),
+            Event::Window(window::Event::RedrawRequested(Instant::now())),
             mouse::Cursor::Unavailable,
         );
         let node = content
@@ -232,53 +236,178 @@ fn resizing_keeps_labels_inside_the_bar_and_status_actions_work() {
             );
         }
 
-        for (label, expected) in [("Ln 1, Col 1", 0), ("No wrap", 1), ("100%", 2)] {
+        let mut click = |label: &str| {
             let bounds = labels
                 .0
                 .iter()
                 .find(|(text, _)| text == label)
-                .map(|(_, bounds)| *bounds);
-            if width == 1000.0 || expected == 0 {
-                let bounds =
-                    bounds.unwrap_or_else(|| panic!("{label} should be visible at {width}"));
-                let mut messages = Vec::new();
-                for event in [
-                    mouse::Event::ButtonPressed(mouse::Button::Left),
-                    mouse::Event::ButtonReleased(mouse::Button::Left),
-                ] {
-                    messages.extend(send(
-                        &mut content,
-                        &mut tree,
-                        &node,
-                        &renderer,
-                        Event::Mouse(event),
-                        mouse::Cursor::Available(bounds.center()),
-                    ));
-                }
-                assert!(matches!(
-                    (expected, messages.as_slice()),
-                    (0, [Message::GoToLineOpened])
-                        | (1, [Message::ToggleWordWrap])
-                        | (2, [Message::ZoomReset])
-                ));
+                .unwrap_or_else(|| panic!("{label} should be visible at {width}"))
+                .1;
+            let cursor = mouse::Cursor::Available(bounds.center());
+            let mut messages = Vec::new();
+            for event in [
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+            ] {
+                let (produced, _) = send(
+                    &mut content,
+                    &mut tree,
+                    &node,
+                    &renderer,
+                    Event::Mouse(event),
+                    cursor,
+                );
+                messages.extend(produced);
             }
+            messages
+        };
+        assert!(matches!(click(path).as_slice(),
+            [Message::TabContextAction(id, TabContextAction::CopyPath)] if *id == document.id
+        ));
+        assert!(matches!(
+            click("Ln 1, Col 1").as_slice(),
+            [Message::GoToLineOpened]
+        ));
+        if width == 1000.0 {
+            assert!(matches!(
+                click("No wrap").as_slice(),
+                [Message::ToggleWordWrap]
+            ));
+            assert!(matches!(click("100%").as_slice(), [Message::ZoomReset]));
         }
+    }
+}
+
+#[test]
+fn path_copy_feedback_keeps_the_path_and_status_in_place() {
+    let _guard = crate::font_system_test_guard();
+    let renderer = software_renderer();
+    let settings = EditorSettings::default();
+    let untitled = Document::untitled(DocumentId::new(2));
+    let mut document = Document::from_path(DocumentId::new(1), "projects/notes.txt", "");
+    document.disk_state = DiskState::Missing;
+    let size = Size::new(1000.0, STATUS_BAR_HEIGHT);
+    let limits = layout::Limits::new(size, size);
+    let viewport = Rectangle::with_size(size);
+    let mut original = None;
+    let mut tree = Tree::empty();
+    let now = Instant::now();
+    for (doc, feedback) in [
+        (&untitled, None),
+        (&document, None),
+        (&document, Some(PathCopyFeedback::Copied(now))),
+        (&document, Some(PathCopyFeedback::Failed(now))),
+        (&document, None),
+    ] {
+        let mut bar = view_with_feedback(Some(doc), &settings, None, feedback);
+        tree.diff(bar.as_widget_mut());
+        let node = bar.as_widget_mut().layout(&mut tree, &renderer, &limits);
+        let layout = Layout::new(&node);
+        let mut labels = Labels::default();
+        bar.as_widget_mut()
+            .operate(&mut tree, layout, &renderer, &mut labels);
+        let cursor = mouse::Cursor::Available(labels.0[0].1.center());
+        let interaction = bar
+            .as_widget()
+            .mouse_interaction(&tree, layout, cursor, &viewport, &renderer);
+        if doc.path.is_none() {
+            assert_ne!(interaction, mouse::Interaction::Pointer);
+            continue;
+        }
+        assert_eq!(interaction, mouse::Interaction::Pointer);
+        assert!(labels.0.iter().any(|(label, _)| label == "Missing on disk"));
+        assert_eq!(original.get_or_insert_with(|| labels.0.clone()), &labels.0);
+        send(
+            &mut bar,
+            &mut tree,
+            &node,
+            &renderer,
+            Event::Window(window::Event::RedrawRequested(Instant::now())),
+            cursor,
+        );
+        if feedback.is_some() {
+            let overlay =
+                bar.as_widget_mut()
+                    .overlay(&mut tree, layout, &renderer, &viewport, Vector::ZERO);
+            assert!(overlay.is_some());
+        }
+    }
+}
+
+#[test]
+fn copy_tint_fades_back_to_hover_while_the_tooltip_is_still_open() {
+    let _guard = crate::font_system_test_guard();
+    let mut renderer = software_renderer();
+    let document = Document::from_path(DocumentId::new(1), "notes.txt", "");
+    let settings = EditorSettings::default();
+    let size = Size::new(360.0, STATUS_BAR_HEIGHT);
+    let viewport = Rectangle::with_size(size);
+    let cursor = mouse::Cursor::Available(Point::new(32.0, 14.0));
+    let now = Instant::now();
+    for (theme, feedback) in [
+        (iced::Theme::Light, PathCopyFeedback::Copied(now)),
+        (iced::Theme::Dark, PathCopyFeedback::Failed(now)),
+    ] {
+        let mut bar = view_with_feedback(Some(&document), &settings, None, Some(feedback));
+        let mut tree = Tree::empty();
+        tree.diff(bar.as_widget_mut());
+        let node =
+            bar.as_widget_mut()
+                .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+        let layout = Layout::new(&node);
+        let start = Instant::now();
+        let mut frame = |ms| {
+            let event = Event::Window(window::Event::RedrawRequested(
+                start + Duration::from_millis(ms),
+            ));
+            let (_, redraw) = send(&mut bar, &mut tree, &node, &renderer, event, cursor);
+            if ms >= 550 {
+                assert_eq!(redraw, window::RedrawRequest::Wait);
+            }
+            renderer.reset(viewport);
+            bar.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &renderer::Style::default(),
+                layout,
+                cursor,
+                &viewport,
+            );
+            renderer.screenshot(Size::new(360, 28), 1.0, Color::BLACK)
+        };
+        let hover = frame(0);
+        let difference = |pixels: Vec<u8>| {
+            pixels
+                .iter()
+                .zip(&hover)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum::<u64>()
+        };
+        let rising = difference(frame(40));
+        let peak = difference(frame(140));
+        let falling = difference(frame(340));
+        assert!(0 < rising && rising < peak);
+        assert!(0 < falling && falling < peak);
+        assert_eq!(difference(frame(480)), 0);
+        assert_eq!(difference(frame(550)), 0);
+        assert!(
+            bar.as_widget_mut()
+                .overlay(&mut tree, layout, &renderer, &viewport, Vector::ZERO)
+                .is_some()
+        );
     }
 }
 
 #[test]
 fn visible_details_fit_the_system_font_without_shortening_labels() {
     let _guard = crate::font_system_test_guard();
-    let renderer = futures::executor::block_on(<Renderer as Headless>::new(
-        renderer::Settings::default(),
-        Some("tiny-skia"),
-    ))
-    .expect("software renderer");
+    let renderer = software_renderer();
     let mut document = Document::from_path(DocumentId::new(1), "notes.txt", "hello");
     // Wide letters expose width estimates that happen to fit narrower labels.
     document.syntax_token = "WWWWWWWW".to_owned();
     let settings = EditorSettings::default();
-    let data = StatusBarData::new(&document, &settings, None);
+    let data = StatusBarData::new(&document, &settings, None, None);
 
     for width in [1000.0, 640.0, 360.0] {
         let mut content = status_bar_for_width(&data, width);
@@ -326,7 +455,7 @@ fn narrow_layout_preserves_position_and_prioritizes_active_selections() {
         EditorPosition::new(0, 0),
         EditorPosition::new(0, 5),
     ));
-    let data = StatusBarData::new(&document, &EditorSettings::default(), None);
+    let data = StatusBarData::new(&document, &EditorSettings::default(), None, None);
     assert_eq!(visible_status_items(&data, 240.0), vec![StatusItem::Cursor]);
     let visible = visible_status_items(&data, 480.0);
     assert!(visible.contains(&StatusItem::Selection));
@@ -335,9 +464,6 @@ fn narrow_layout_preserves_position_and_prioritizes_active_selections() {
 
 #[test]
 fn tooltip_fades_lifts_reverses_and_stops_requesting_frames() {
-    use iced::advanced::Renderer as _;
-    use std::time::{Duration, Instant};
-
     struct Frame {
         millis: u64,
         darkness: u64,
@@ -345,11 +471,7 @@ fn tooltip_fades_lifts_reverses_and_stops_requesting_frames() {
     }
 
     let _guard = crate::font_system_test_guard();
-    let mut renderer = futures::executor::block_on(<Renderer as Headless>::new(
-        renderer::Settings::default(),
-        Some("tiny-skia"),
-    ))
-    .expect("software renderer");
+    let mut renderer = software_renderer();
     let size = Size::new(320.0, 180.0);
     let viewport = Rectangle::with_size(size);
     let mut content: Element<'_, Message> = iced::widget::column![

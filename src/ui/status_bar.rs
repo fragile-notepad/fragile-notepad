@@ -1,11 +1,15 @@
 use iced::advanced::{graphics, text::Paragraph as _};
-use iced::widget::{Row, button, column, container, responsive, row, space, text, tooltip};
-use iced::{Center, Element, Fill};
+use iced::widget::{
+    Row, Tooltip, button, column, container, responsive, row, space, text, tooltip, transition,
+};
+use iced::{Animation, Center, Element, Fill, animation::Easing};
+use std::time::Duration;
 
-use crate::core::{DiskState, Document, DocumentLoadState, EditorSettings};
-use crate::message::Message;
+use crate::core::{DiskState, Document, DocumentId, DocumentLoadState, EditorSettings};
+use crate::message::{Message, TabContextAction};
 use crate::ui::icons::hero::{self, HeroIcon, IconTone};
 use crate::ui::styles::{self, StatusTone};
+use crate::ui::view_model::PathCopyFeedback;
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +21,8 @@ const ITEM_PADDING: f32 = 8.0;
 const HORIZONTAL_PADDING: f32 = 10.0;
 const MIN_PATH_WIDTH: f32 = 96.0;
 const FILE_SPACING: f32 = 7.0;
+const PATH_PADDING: f32 = 4.0;
+const COPY_TINT_DURATION: Duration = Duration::from_millis(480);
 const INDICATOR_WIDTH: f32 = 6.0;
 const DIVIDER_WIDTH: f32 = 13.0;
 
@@ -25,6 +31,15 @@ pub fn view<'a>(
     settings: &'a EditorSettings,
     file_status: Option<&'a str>,
 ) -> Element<'a, Message> {
+    view_with_feedback(document, settings, file_status, None)
+}
+
+pub(super) fn view_with_feedback<'a>(
+    document: Option<&'a Document>,
+    settings: &'a EditorSettings,
+    file_status: Option<&'a str>,
+    feedback: Option<PathCopyFeedback>,
+) -> Element<'a, Message> {
     let Some(document) = document else {
         return bar(container(status_text("No document"))
             .padding([0.0, HORIZONTAL_PADDING])
@@ -32,7 +47,7 @@ pub fn view<'a>(
             .width(Fill));
     };
 
-    let data = StatusBarData::new(document, settings, file_status);
+    let data = StatusBarData::new(document, settings, file_status, feedback);
     bar(responsive(move |size| {
         status_bar_for_width(&data, size.width)
     }))
@@ -91,7 +106,7 @@ fn status_text(label: impl Into<String>) -> iced::widget::Text<'static> {
 fn with_tooltip<'a>(
     content: impl Into<Element<'a, Message>>,
     label: impl Into<String>,
-) -> Element<'a, Message> {
+) -> Tooltip<'a, Message> {
     tooltip(
         content,
         container(text(label.into()).size(STATUS_TEXT_SIZE))
@@ -101,14 +116,15 @@ fn with_tooltip<'a>(
         tooltip::Position::Top,
     )
     .gap(5)
-    .delay(std::time::Duration::from_millis(450))
-    .animation(std::time::Duration::from_millis(120))
-    .into()
+    .delay(Duration::from_millis(450))
+    .animation(Duration::from_millis(120))
 }
 
 #[derive(Debug)]
 struct StatusBarData {
     path_or_title: String,
+    copy_target: Option<DocumentId>,
+    copy_feedback: Option<PathCopyFeedback>,
     document_status: String,
     file_tooltip: String,
     tone: StatusTone,
@@ -123,7 +139,12 @@ struct StatusBarData {
 }
 
 impl StatusBarData {
-    fn new(document: &Document, settings: &EditorSettings, file_status: Option<&str>) -> Self {
+    fn new(
+        document: &Document,
+        settings: &EditorSettings,
+        file_status: Option<&str>,
+        copy_feedback: Option<PathCopyFeedback>,
+    ) -> Self {
         let cursor = document.main_selection().cursor;
         let cursor_column = cursor_display_column(document);
         let selections = document.selection_set();
@@ -149,6 +170,8 @@ impl StatusBarData {
 
         Self {
             path_or_title,
+            copy_target: document.path.as_ref().map(|_| document.id),
+            copy_feedback,
             document_status: document_status.to_owned(),
             file_tooltip,
             tone,
@@ -259,6 +282,7 @@ impl StatusItem {
                     .on_press(message),
                 help,
             )
+            .into()
         } else {
             with_tooltip(
                 container(content)
@@ -277,6 +301,7 @@ impl StatusItem {
                     _ => label.to_owned(),
                 },
             )
+            .into()
         }
     }
 }
@@ -331,6 +356,51 @@ fn status_bar_for_width<'a>(data: &StatusBarData, available_width: f32) -> Eleme
         .into()
 }
 
+fn path_or_title(data: &StatusBarData, width: f32) -> Element<'static, Message> {
+    let label = data.path_or_title.clone();
+    let target = data.copy_target;
+    let feedback = data.copy_feedback;
+    let path = transition(
+        feedback.is_some(),
+        || {
+            Animation::new(false)
+                .duration(COPY_TINT_DURATION)
+                .easing(Easing::EaseOutQuad)
+        },
+        move |animation, now| {
+            // The tint peaks early, then fades back to the hover color.
+            let t = animation.interpolate(0.0_f32, 1.0, now);
+            let intensity = 4.0 * t * (1.0 - t);
+            let label = status_text(label.clone()).ellipsis(text::Ellipsis::Middle);
+            button(container(label).center_y(Fill))
+                .height(STATUS_ITEM_HEIGHT)
+                .padding([0.0, PATH_PADDING])
+                .clip(true)
+                .style(styles::status_path(feedback, intensity))
+                .on_press_maybe(
+                    target.map(|id| Message::TabContextAction(id, TabContextAction::CopyPath)),
+                )
+        },
+    )
+    .key((target, feedback));
+    let path = container(path).max_width(width + PATH_PADDING * 2.0);
+
+    // Keep the path and its hit area fixed while the tooltip reports the result.
+    let hint = match feedback {
+        Some(PathCopyFeedback::Copied(_)) => "Path copied",
+        Some(PathCopyFeedback::Failed(_)) => "Copy failed",
+        None if target.is_some() => "Click to copy full path",
+        None => return with_tooltip(path, data.file_tooltip.clone()).into(),
+    };
+    let tooltip = with_tooltip(path, format!("{hint}\n{}", data.file_tooltip));
+    if feedback.is_some() {
+        tooltip.delay(Duration::ZERO)
+    } else {
+        tooltip
+    }
+    .into()
+}
+
 fn file_summary<'a>(data: &StatusBarData, file_width: f32) -> Element<'a, Message> {
     let status_width = (file_width - MIN_PATH_WIDTH - INDICATOR_WIDTH - FILE_SPACING * 2.0)
         .clamp(0.0, data.status_width());
@@ -359,27 +429,25 @@ fn file_summary<'a>(data: &StatusBarData, file_width: f32) -> Element<'a, Messag
             },
             ..Default::default()
         }),
-        container(status_text(data.path_or_title.clone()).ellipsis(text::Ellipsis::Middle))
-            .max_width(path_width)
-            .clip(true)
-            .style(styles::status_path),
+        path_or_title(data, path_width),
     ]
-    .spacing(FILE_SPACING)
+    .spacing(FILE_SPACING - PATH_PADDING)
     .align_y(Center)
     .width(Fill);
 
     if show_status {
-        file = file.push(
+        file = file.push(with_tooltip(
             container(status_text(data.document_status.clone()))
                 .width(status_width)
                 .style(move |theme| container::Style {
                     text_color: Some(styles::status_color(theme, tone)),
                     ..Default::default()
                 }),
-        );
+            data.file_tooltip.clone(),
+        ));
     }
 
-    with_tooltip(file, data.file_tooltip.clone())
+    file.into()
 }
 
 fn visible_status_items(data: &StatusBarData, available_width: f32) -> Vec<StatusItem> {

@@ -169,6 +169,8 @@ impl App {
             | Message::ResumeDocumentClose(id)
             | Message::TabPinToggled(id)
             | Message::TabContextAction(id, _)
+            | Message::PathCopyFinished(id, ..)
+            | Message::ClearPathCopy(id, _)
             | Message::DirtyCloseResolved(id, _)
             | Message::DirtyCloseFadeFinished(id)
             | Message::AdvancedSearchResultSelected(id, _) => Some(*id),

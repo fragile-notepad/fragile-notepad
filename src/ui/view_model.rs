@@ -4,6 +4,13 @@ use super::{about_dialog, toolbar::WindowMenuState, window_list_dialog::WindowLi
 use crate::core::{Document, DocumentId, EditorSettings, EditorWindowId, FindState, Workspace};
 use crate::editor::OutlineState;
 use crate::message::{AboutTab, Menu};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PathCopyFeedback {
+    Copied(Instant),
+    Failed(Instant),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ChromeAnimationInfo {
@@ -53,5 +60,6 @@ pub(crate) struct WorkbenchView<'a> {
     pub tab_list_query: Option<&'a str>,
     pub go_to_line_prompt: Option<GoToLineView<'a>>,
     pub file_status: Option<&'a str>,
+    pub path_copy_feedback: Option<PathCopyFeedback>,
     pub active_outline_state: Option<&'a OutlineState>,
 }

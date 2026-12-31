@@ -1,16 +1,12 @@
 //! Dispatches file commands to the loading, saving, and closing workflows.
 
-use crate::message::FileMessage;
-
 use crate::app::App;
-use crate::message::Message;
+use crate::core::{Document, DocumentId};
+use crate::message::{FileMessage, Message, SaveRequest};
 use crate::services;
 use iced::{Task, window};
-use std::path::PathBuf;
-
-use crate::core::{Document, DocumentId};
-use crate::message::SaveRequest;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloseGoal {
@@ -37,6 +33,7 @@ pub(super) struct FileOperations {
     disk_check_ids: HashMap<DocumentId, u64>,
     disk_stamps: HashMap<DocumentId, services::file_system::FileCheck>,
     pending_disk_close: Option<DocumentId>,
+    path_copies: HashMap<DocumentId, tabs::PathCopy>,
 }
 
 impl FileOperations {
@@ -49,6 +46,7 @@ impl FileOperations {
             handle.abort();
         }
         self.pending_reloads.remove(&id);
+        self.path_copies.remove(&id);
         self.pending_auto_saves.retain(|pending| *pending != id);
         self.forget_disk_check(id);
     }
@@ -123,6 +121,13 @@ impl App {
         }
         match message {
             FileMessage::TabContextAction(id, action) => self.update_tab_context_action(id, action),
+            FileMessage::PathCopyFinished(id, started, result) => {
+                self.files.finish_path_copy(id, started, result)
+            }
+            FileMessage::ClearPathCopy(id, started) => {
+                self.files.clear_path_copy(id, started);
+                Task::none()
+            }
             FileMessage::ResumeDocumentClose(id) => self.close_request(id),
             FileMessage::SaveScoped(scope) => {
                 if self.files.pending_save.is_some() {

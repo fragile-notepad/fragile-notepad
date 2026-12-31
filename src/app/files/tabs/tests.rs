@@ -222,6 +222,47 @@ fn copy_path_uses_the_clicked_file_without_selecting_it() {
 }
 
 #[test]
+fn copy_path_reports_the_latest_write_and_ignores_an_old_timeout() {
+    use futures::{StreamExt, executor::block_on};
+    use iced_runtime::Action;
+
+    let (mut app, _) = App::new();
+    let document = app.workspace.active_document_mut().unwrap();
+    document.set_path("notes.txt");
+    let id = document.id;
+    let feedback = |app: &App| {
+        let document = app.workspace.document(id).unwrap();
+        app.files
+            .path_copy_result(document)
+            .map(|(started, result)| (started, result.clone()))
+    };
+    let mut previous = None;
+    for result in [Ok(()), Err(clipboard::Error::ClipboardOccupied)] {
+        let task = app.update_tab_context_action(id, TabContextAction::CopyPath);
+        let mut actions = iced_runtime::task::into_stream(task).unwrap();
+        let Some(Action::Clipboard(iced_runtime::clipboard::Action::Write { channel, .. })) =
+            block_on(actions.next())
+        else {
+            panic!("expected clipboard write");
+        };
+        assert_eq!(feedback(&app), None);
+        channel.send(result.clone()).unwrap();
+        let Some(Action::Output(message @ Message::PathCopyFinished(_, started, _))) =
+            block_on(actions.next())
+        else {
+            panic!("expected path copy result");
+        };
+        let _ = app.update(message);
+        if let Some(old) = previous.replace(started) {
+            let _ = app.update(Message::ClearPathCopy(id, old));
+        }
+        assert_eq!(feedback(&app), Some((started, result)));
+    }
+    let _ = app.update(Message::ClearPathCopy(id, previous.unwrap()));
+    assert_eq!(feedback(&app), None);
+}
+
+#[test]
 fn moving_to_a_new_window_moves_only_the_clicked_tab_and_preserves_history() {
     let (mut app, clicked, second, active) = three_tabs();
     let source = app.workspace.current_window_id();

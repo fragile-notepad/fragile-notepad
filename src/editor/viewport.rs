@@ -400,6 +400,16 @@ impl ViewportModel {
         self.visible_lines.get(visible_row).copied()
     }
 
+    /// The source location stays meaningful when wrapping or folding changes.
+    pub(crate) fn row_start_position(&self, row: usize) -> Option<EditorPosition> {
+        let line = self.visible_row_to_document_line(row)?;
+        let column = self
+            .wrapped_segments
+            .as_ref()
+            .map_or(0, |rows| rows[row].start_column);
+        Some(self.source_position(EditorPosition::new(line, column)))
+    }
+
     /// Returns cached boundaries for wrapped rows without copying line text.
     pub fn row_segment(&self, visible_row: usize, buffer: &EditorBuffer) -> Option<RowSegment> {
         if let Some(segments) = &self.wrapped_segments {

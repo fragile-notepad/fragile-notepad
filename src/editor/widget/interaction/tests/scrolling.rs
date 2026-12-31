@@ -4,6 +4,48 @@ use super::*;
 use crate::editor::widget::{scroll, scrollbar};
 
 #[test]
+fn track_press_and_drag_use_the_same_point_on_the_thumb() {
+    let mut editor = TestEditor::new(&"row\n".repeat(11));
+    let bar = scrollbar::vertical_scrollbar_geometry(editor.layout, 12).unwrap();
+    let x = editor.bounds.x + bar.track.x + 1.0;
+    let edge = Point::new(x, editor.bounds.y + bar.thumb.center_y());
+    editor.press(mouse::Button::Left, edge);
+    assert_eq!(editor.layout.scroll.first_visible_row, 0);
+
+    let point = Point::new(x, editor.bounds.y + bar.track.center_y() + 10.0);
+    editor.press(mouse::Button::Left, point);
+    let row = editor.layout.scroll.first_visible_row;
+    assert!(row > 0 && row < 7);
+    editor.drag_to(point);
+    assert_eq!(editor.layout.scroll.first_visible_row, row);
+    editor.drag_to(Point::new(x, editor.bounds.y + editor.bounds.height));
+    assert_eq!(editor.layout.scroll.first_visible_row, 7);
+}
+
+#[test]
+fn zoom_wheel_does_not_also_scroll_the_document() {
+    for delta in [
+        mouse::ScrollDelta::Lines { x: 0.0, y: -2.0 },
+        mouse::ScrollDelta::Pixels { x: 0.0, y: -42.0 },
+    ] {
+        let mut editor = TestEditor::new(&"row\n".repeat(100));
+        let modifiers = |keys| Event::Keyboard(keyboard::Event::ModifiersChanged(keys));
+        editor.dispatch(
+            modifiers(keyboard::Modifiers::CTRL),
+            mouse::Cursor::Unavailable,
+        );
+        assert!(editor.wheel(delta).is_empty());
+        assert_eq!(editor.layout.scroll.first_visible_row, 0);
+        editor.dispatch(
+            modifiers(keyboard::Modifiers::empty()),
+            mouse::Cursor::Unavailable,
+        );
+        editor.wheel(delta);
+        assert!(editor.layout.scroll.first_visible_row > 0);
+    }
+}
+
+#[test]
 fn wheel_input_at_scroll_limits_keeps_settled_pixels_and_schedules_no_frame() {
     for smooth in [false, true] {
         for precise in [false, true] {
@@ -12,11 +54,7 @@ fn wheel_input_at_scroll_limits_keeps_settled_pixels_and_schedules_no_frame() {
                 editor.smooth_scrolling = smooth;
                 editor.max_horizontal_px = 500.0;
                 if at_end {
-                    let visible_rows = if smooth || precise {
-                        editor.layout.complete_visible_row_capacity().max(1)
-                    } else {
-                        1
-                    };
+                    let visible_rows = editor.layout.complete_visible_row_capacity().max(1);
                     editor.layout.scroll.first_visible_row = editor
                         .viewport
                         .visible_row_count()
@@ -413,7 +451,7 @@ fn diagonal_wheel_scrolls_both_axes_with_or_without_animation() {
                     .smooth_scroll
                     .is_some_and(|scroll| scroll.animating(editor.now))
             );
-            assert!(messages.contains(&EditorAction::ScrollLines(6)));
+            assert!(messages.contains(&EditorAction::ScrollToRow(6)));
         }
     }
 }
@@ -778,10 +816,10 @@ fn disabling_smooth_scrolling_keeps_precise_pixel_positions() {
     assert_eq!(editor.layout.scroll.first_visible_row, 0);
     assert_eq!(editor.displayed_layout(), displayed);
     let messages = editor.wheel(mouse::ScrollDelta::Pixels { x: 0.0, y: -4.0 });
-    assert!(!messages.contains(&EditorAction::ScrollLines(1)));
+    assert!(messages.is_empty());
     assert!((editor.displayed_layout().vertical_offset_px - 8.0).abs() < 0.001);
     let messages = editor.wheel(mouse::ScrollDelta::Pixels { x: 0.0, y: -8.0 });
-    assert!(!messages.contains(&EditorAction::ScrollLines(1)));
+    assert!(messages.is_empty());
     assert!((editor.displayed_layout().vertical_offset_px - 16.0).abs() < 0.001);
     let messages = editor.wheel(mouse::ScrollDelta::Pixels { x: 0.0, y: -4.0 });
     assert!(messages.contains(&EditorAction::ScrollToRow(1)));

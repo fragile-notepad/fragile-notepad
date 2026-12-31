@@ -162,7 +162,7 @@ impl<Paragraph> AdvancedEditorState<Paragraph> {
         self.last_text_click = None;
     }
 
-    pub(super) fn cancel_pointer_drag(&mut self) {
+    pub(crate) fn cancel_pointer_drag(&mut self) {
         self.drag_anchor = None;
         self.text_drag = None;
         self.drag_position = None;

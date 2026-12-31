@@ -1,5 +1,73 @@
 use super::test_support::*;
 
+fn app_with_caret_at_end() -> App {
+    let (mut app, _) = App::new();
+    let end = EditorPosition::new(100, 0);
+    set_active_document_text(
+        &mut app,
+        &"line\n".repeat(100),
+        EditorSelection::new(end, end),
+    );
+    app
+}
+
+#[test]
+fn empty_edits_and_pending_paste_leave_the_view_above_the_caret() {
+    let mut app = app_with_caret_at_end();
+    let id = app.workspace.active_document_id();
+    let _ = app.update(Message::EditorAction(id, EditorAction::ScrollToRow(20)));
+    for action in [
+        EditorAction::Delete,
+        EditorAction::Undo,
+        EditorAction::Redo,
+        EditorAction::Paste,
+    ] {
+        let _ = app.update(Message::EditorAction(id, action.clone()));
+        assert_eq!(
+            app.workspace.document(id).unwrap().scroll.first_visible_row,
+            20,
+            "{action:?}"
+        );
+    }
+    let _ = app.update(Message::EditorAction(
+        id,
+        EditorAction::InsertText("!".into()),
+    ));
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(
+        document.scroll.first_visible_row + document.viewport_visible_rows,
+        101
+    );
+}
+
+#[test]
+fn last_page_stays_in_view_across_minimize_resize_and_navigation() {
+    let mut app = app_with_caret_at_end();
+    let id = app.workspace.active_document_id();
+    let _ = app.update(viewport_changed(id, 10, 642));
+    let document = app.workspace.document_mut(id).unwrap();
+    let end = document.main_selection().cursor;
+    document.reveal_position(end);
+    assert_eq!(document.scroll.first_visible_row, 91);
+    document.reveal_line(end.line);
+    assert_eq!(document.scroll.first_visible_row, 91);
+    let _ = app.update(viewport_changed(id, 1, 1));
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.viewport_visible_rows, 10);
+    assert_eq!(document.scroll.first_visible_row, 91);
+    let _ = app.update(viewport_changed(id, 25, 642));
+    let first_row = |app: &App| app.workspace.document(id).unwrap().scroll.first_visible_row;
+    assert_eq!(first_row(&app), 76);
+    for (action, expected) in [
+        (EditorAction::ScrollToRow(usize::MAX), 76),
+        (EditorAction::ScrollLines(10), 76),
+        (EditorAction::ScrollLines(-1), 75),
+    ] {
+        let _ = app.update(Message::EditorAction(id, action));
+        assert_eq!(first_row(&app), expected);
+    }
+}
+
 #[test]
 fn horizontal_scroll_preserves_fractional_pixels_without_changing_document_or_vertical_scroll() {
     let (mut app, _) = App::new();
@@ -120,16 +188,7 @@ fn navigation_keeps_caret_visible_without_scrolling_visible_moves() {
         &text,
         EditorSelection::new(EditorPosition::new(0, 0), EditorPosition::new(0, 0)),
     );
-    let _ = app.update(Message::EditorAction(
-        id,
-        EditorAction::ViewportChanged {
-            visible_rows: 10,
-            text_width: 640,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let _ = app.update(viewport_changed(id, 10, 640));
     let _ = app.update(Message::EditorAction(
         id,
         EditorAction::MoveCaret(crate::editor::CaretMotion::Down),

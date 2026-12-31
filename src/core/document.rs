@@ -92,6 +92,7 @@ pub struct Document {
     viewport_geometry_initialized: bool,
     viewport_geometry_request: u64,
     pending_session_top: Option<EditorPosition>,
+    scrolled_during_load: bool,
     session_folds_pending: bool,
     word_wrap: bool,
     wrap_column_limit: Option<usize>,
@@ -215,6 +216,7 @@ impl Document {
             viewport_geometry_initialized: false,
             viewport_geometry_request: 0,
             pending_session_top: None,
+            scrolled_during_load: false,
             session_folds_pending: false,
             word_wrap: false,
             wrap_column_limit: None,
@@ -626,6 +628,18 @@ impl Document {
         self.selection_set = SelectionSet::single(self.selection);
         self.caret_row_affinities
             .retain(|(position, _)| *position == self.selection.cursor);
+    }
+
+    /// A pointer selection takes precedence over a pending session position.
+    pub(crate) fn set_pointer_selection(&mut self, selection: EditorSelection, row: Option<usize>) {
+        self.cancel_scroll_restore();
+        self.preferred_vertical_column = None;
+        self.set_main_selection(selection);
+        if let Some(row) = row {
+            self.set_caret_row_affinity(self.selection.cursor, row);
+        } else {
+            self.clear_caret_row_affinity();
+        }
     }
 
     pub fn selection_set(&self) -> &SelectionSet {

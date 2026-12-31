@@ -51,12 +51,36 @@ impl WrapWork {
 
 impl Document {
     pub(super) fn clamp_scroll(&mut self) {
-        self.scroll.first_visible_row = self
-            .scroll
-            .first_visible_row
-            .min(self.viewport.visible_row_count().saturating_sub(1));
+        // Before the widget measures the page, preserve the requested top row.
+        let rows = if self.viewport_geometry_initialized {
+            self.viewport_visible_rows.max(1)
+        } else {
+            1
+        };
+        let last = self.viewport.visible_row_count().saturating_sub(rows);
+        self.scroll.first_visible_row = self.scroll.first_visible_row.min(last);
         if self.word_wrap {
             self.scroll.horizontal_px = 0.0;
+        }
+    }
+
+    /// The saved position may arrive after the user has scrolled a loading preview.
+    pub(crate) fn cancel_scroll_restore(&mut self) {
+        self.pending_session_top = None;
+        if self.is_loading_or_indexing() {
+            self.scrolled_during_load = true;
+        }
+    }
+
+    pub(crate) fn scroll_to_row(&mut self, row: usize) {
+        self.cancel_scroll_restore();
+        self.scroll.first_visible_row = row;
+        self.clamp_scroll();
+    }
+
+    pub(crate) fn scroll_to_position(&mut self, position: EditorPosition) {
+        if let Some(row) = self.row_for_top_position(position) {
+            self.scroll_to_row(row);
         }
     }
 
@@ -73,7 +97,7 @@ impl Document {
         self.preferred_vertical_column = None;
         self.rebuild_viewport();
         if caret_was_visible {
-            self.ensure_caret_visible();
+            self.keep_caret_visible();
         }
     }
 
@@ -93,7 +117,7 @@ impl Document {
             self.preferred_vertical_column = None;
             self.rebuild_viewport();
             if caret_was_visible {
-                self.ensure_caret_visible();
+                self.keep_caret_visible();
             }
         }
     }
@@ -136,7 +160,13 @@ impl Document {
         text_width: f32,
         character_width: f32,
     ) {
-        self.set_geometry(visible_rows, text_width, character_width, false);
+        self.set_geometry(
+            visible_rows,
+            text_width,
+            character_width,
+            self.wrap_measurement,
+            false,
+        );
     }
 
     fn set_geometry(
@@ -144,19 +174,19 @@ impl Document {
         visible_rows: usize,
         text_width: f32,
         character_width: f32,
+        measurement: Option<WrapMeasurement>,
         background: bool,
-    ) {
+    ) -> bool {
+        if minimized(visible_rows, text_width, character_width) {
+            return false;
+        }
         let caret_was_visible = self.caret_is_in_view();
         let previous_visible_rows = self.viewport_visible_rows;
+        self.wrap_measurement = measurement;
         self.viewport_visible_rows = visible_rows.max(1);
         self.viewport_text_width = text_width.max(1.0);
         self.viewport_character_width = character_width.max(1.0);
-        if self.needs_reflow(
-            visible_rows,
-            text_width,
-            character_width,
-            self.wrap_measurement,
-        ) {
+        if self.needs_reflow(text_width, character_width, measurement) {
             self.preferred_vertical_column = None;
             if background && self.uses_wrap_preview() {
                 self.wrap_resize_pending = true;
@@ -172,8 +202,10 @@ impl Document {
         if caret_was_visible
             && (self.word_wrap || self.viewport_visible_rows < previous_visible_rows)
         {
-            self.ensure_caret_visible();
+            self.keep_caret_visible();
         }
+        self.clamp_scroll();
+        true
     }
 
     /// Uses the editor's typography for the shared Unicode wrap map.
@@ -185,15 +217,21 @@ impl Document {
         font_size: f32,
         hint_factor: Option<f32>,
     ) {
-        self.wrap_measurement = Some(WrapMeasurement::new(
+        let measurement = Some(WrapMeasurement::new(
             character_width,
             font_size,
             hint_factor,
         ));
-        self.update_viewport_geometry(visible_rows, text_width, character_width);
+        self.set_geometry(
+            visible_rows,
+            text_width,
+            character_width,
+            measurement,
+            false,
+        );
     }
 
-    /// Keep the old rows usable while the window's new width is applied.
+    /// Keeps the old rows usable during reflow. Returns false for a minimized window.
     pub(crate) fn request_viewport_geometry(
         &mut self,
         visible_rows: usize,
@@ -201,13 +239,13 @@ impl Document {
         character_width: f32,
         font_size: f32,
         hint_factor: Option<f32>,
-    ) {
-        self.wrap_measurement = Some(WrapMeasurement::new(
+    ) -> bool {
+        let measurement = Some(WrapMeasurement::new(
             character_width,
             font_size,
             hint_factor,
         ));
-        self.set_geometry(visible_rows, text_width, character_width, true);
+        self.set_geometry(visible_rows, text_width, character_width, measurement, true)
     }
 
     fn wrap_columns(&self) -> usize {
@@ -250,8 +288,8 @@ impl Document {
     ) -> bool {
         self.viewport_geometry_initialized
             && self.viewport.wrap_columns().is_some()
+            && !minimized(visible_rows, text_width, character_width)
             && self.needs_reflow(
-                visible_rows,
                 text_width,
                 character_width,
                 Some(WrapMeasurement::new(
@@ -264,16 +302,11 @@ impl Document {
 
     fn needs_reflow(
         &self,
-        visible_rows: usize,
         text_width: f32,
         character_width: f32,
         measurement: Option<WrapMeasurement>,
     ) -> bool {
-        // A minimized window can report only a few columns. Wait for the
-        // restored width before rebuilding the entire document at that size.
-        let minimized = visible_rows <= 1 && text_width.max(1.0) <= character_width.max(1.0) * 8.0;
         self.word_wrap
-            && !minimized
             && (self.viewport.wrap_columns()
                 != Some(self.wrap_columns_for(text_width, character_width))
                 || self.viewport.fold_indicator_columns()
@@ -307,6 +340,9 @@ impl Document {
     ) {
         self.pending_session_top = None;
         self.session_folds_pending = wait_for_folds;
+        if std::mem::take(&mut self.scrolled_during_load) {
+            return;
+        }
         if let Some(position) = position {
             let position = self.buffer.clamp_position(position);
             self.restore_viewport_top(Some(position));
@@ -314,8 +350,8 @@ impl Document {
                 self.pending_session_top = Some(position);
             }
         } else {
-            self.scroll.first_visible_row =
-                fallback_row.min(self.viewport.visible_row_count().saturating_sub(1));
+            self.scroll.first_visible_row = fallback_row;
+            self.clamp_scroll();
         }
         self.scroll.horizontal_px = if self.word_wrap {
             0.0
@@ -333,25 +369,15 @@ impl Document {
             if !self.session_folds_pending {
                 self.pending_session_top = None;
             }
+        } else {
+            self.clamp_scroll();
         }
     }
 
     fn viewport_top_position(&self) -> Option<EditorPosition> {
         self.viewport
-            .visible_row_to_document_line(self.scroll.first_visible_row)
-            .map(|line| {
-                let column = if self.viewport.wrap_columns().is_some() {
-                    self.viewport
-                        .row_segment(self.scroll.first_visible_row, &self.buffer)
-                        .map_or(0, |segment| segment.start_column)
-                } else {
-                    0
-                };
-                self.buffer.clamp_position(
-                    self.viewport
-                        .source_position(EditorPosition::new(line, column)),
-                )
-            })
+            .row_start_position(self.scroll.first_visible_row)
+            .map(|position| self.buffer.clamp_position(position))
     }
 
     pub(super) fn refresh_wrapped_lines(&mut self, first: usize, last: usize) {
@@ -455,7 +481,7 @@ impl Document {
             }
         }
         if reveal {
-            self.ensure_caret_visible();
+            self.keep_caret_visible();
         }
     }
 
@@ -468,19 +494,21 @@ impl Document {
     }
 
     // Hidden anchors move to the header of their enclosing collapsed fold.
+    fn row_for_top_position(&self, mut position: EditorPosition) -> Option<usize> {
+        while self.viewport.display_position(position).is_none()
+            && let Some(range) = self
+                .folds
+                .collapsed_covering_position(position)
+                .or_else(|| self.folds.collapsed_covering(position.line))
+        {
+            position = EditorPosition::new(range.start_line, 0);
+        }
+        self.viewport.position_to_visible_row(position)
+    }
+
     fn restore_viewport_top(&mut self, top_position: Option<EditorPosition>) {
-        if let Some(mut position) = top_position {
-            while self.viewport.display_position(position).is_none()
-                && let Some(range) = self
-                    .folds
-                    .collapsed_covering_position(position)
-                    .or_else(|| self.folds.collapsed_covering(position.line))
-            {
-                position = EditorPosition::new(range.start_line, 0);
-            }
-            if let Some(row) = self.viewport.position_to_visible_row(position) {
-                self.scroll.first_visible_row = row;
-            }
+        if let Some(row) = top_position.and_then(|position| self.row_for_top_position(position)) {
+            self.scroll.first_visible_row = row;
         }
         self.caret_row_affinities.clear();
         self.clamp_scroll();
@@ -534,14 +562,20 @@ impl Document {
         self.caret_row_affinities.clear();
     }
 
+    /// Explicit navigation and edits supersede session scrolling. Reflow alone
+    /// only keeps an already visible caret on screen.
     pub fn ensure_caret_visible(&mut self) {
-        let cursor = self.buffer.clamp_position(self.main_selection().cursor);
+        self.cancel_scroll_restore();
+        self.keep_caret_visible();
+    }
+
+    fn unfold_position(&mut self, position: EditorPosition) {
         let mut unfolded = false;
-        while self.viewport.display_position(cursor).is_none()
+        while self.viewport.display_position(position).is_none()
             && let Some(range) = self
                 .folds
-                .collapsed_covering_position(cursor)
-                .or_else(|| self.folds.collapsed_covering(cursor.line))
+                .collapsed_covering_position(position)
+                .or_else(|| self.folds.collapsed_covering(position.line))
         {
             self.folds.set_collapsed(range, false);
             unfolded = true;
@@ -549,6 +583,11 @@ impl Document {
         if unfolded {
             self.refresh_view_models();
         }
+    }
+
+    fn keep_caret_visible(&mut self) {
+        let cursor = self.buffer.clamp_position(self.main_selection().cursor);
+        self.unfold_position(cursor);
         if let Some(row) = self.caret_visible_row() {
             let capacity = self.viewport_visible_rows.max(1);
             if row < self.scroll.first_visible_row {
@@ -578,37 +617,30 @@ impl Document {
 
     pub fn reveal_position(&mut self, position: EditorPosition) {
         let position = self.buffer.clamp_position(position);
-        let mut unfolded = false;
-        while self.viewport.display_position(position).is_none()
-            && let Some(range) = self
-                .folds
-                .collapsed_covering_position(position)
-                .or_else(|| self.folds.collapsed_covering(position.line))
-        {
-            self.folds.set_collapsed(range, false);
-            unfolded = true;
-        }
-        if unfolded {
-            self.refresh_view_models();
-        }
+        self.unfold_position(position);
         let row = if position == self.main_selection().cursor {
             self.caret_visible_row()
         } else {
             self.viewport.position_to_visible_row(position)
         };
         if let Some(row) = row {
-            let context =
-                DEFAULT_REVEAL_CONTEXT_ROWS.min(self.viewport_visible_rows.saturating_sub(1));
-            self.scroll.first_visible_row = row.saturating_sub(context);
+            self.reveal_row(row, DEFAULT_REVEAL_CONTEXT_ROWS);
         }
     }
 
     pub fn reveal_line_with_context(&mut self, line: usize, context_rows: usize) {
-        let Some(visible_row) = self.viewport.document_line_to_visible_row(line) else {
-            return;
-        };
-
-        let max = self.viewport.visible_row_count().saturating_sub(1);
-        self.scroll.first_visible_row = visible_row.saturating_sub(context_rows).min(max);
+        if let Some(row) = self.viewport.document_line_to_visible_row(line) {
+            self.reveal_row(row, context_rows);
+        }
     }
+
+    fn reveal_row(&mut self, row: usize, context_rows: usize) {
+        let context = context_rows.min(self.viewport_visible_rows.saturating_sub(1));
+        self.scroll_to_row(row.saturating_sub(context));
+    }
+}
+
+// Minimized windows can report a single row only a few characters wide.
+fn minimized(visible_rows: usize, text_width: f32, character_width: f32) -> bool {
+    visible_rows <= 1 && text_width.max(1.0) <= character_width.max(1.0) * 8.0
 }

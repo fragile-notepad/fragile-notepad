@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::test_support::viewport_changed;
 use crate::core::DirtyCloseDecision;
 use crate::core::{DecodedText, EditorSettings, TextEncoding};
 use crate::editor::EditorAction;
@@ -444,16 +445,7 @@ fn wrapped_session_restores_logical_top_after_provisional_geometry_and_analysis(
     let document = original.workspace.document_mut(original_id).unwrap();
     document.buffer = EditorBuffer::from_text("x".repeat(12_000));
     document.refresh_after_text_change();
-    let _ = original.update(Message::EditorAction(
-        original_id,
-        EditorAction::ViewportChanged {
-            visible_rows: 6,
-            text_width: 962,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let _ = original.update(viewport_changed(original_id, 6, 962));
     let _ = original.update(Message::EditorAction(
         original_id,
         EditorAction::ScrollToRow(20),
@@ -473,16 +465,7 @@ fn wrapped_session_restores_logical_top_after_provisional_geometry_and_analysis(
     let _ = restored.update(Message::DocumentAnalyzed(
         crate::core::document::analyze_document(buffer, request),
     ));
-    let _ = restored.update(Message::EditorAction(
-        id,
-        EditorAction::ViewportChanged {
-            visible_rows: 6,
-            text_width: 242,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let _ = restored.update(viewport_changed(id, 6, 242));
 
     let document = restored.workspace.document(id).unwrap();
     assert_eq!(document.viewport.wrap_columns(), Some(30));
@@ -493,16 +476,7 @@ fn wrapped_session_restores_logical_top_after_provisional_geometry_and_analysis(
     );
 
     let _ = restored.update(Message::EditorAction(id, EditorAction::ScrollToRow(90)));
-    let resize = restored.update(Message::EditorAction(
-        id,
-        EditorAction::ViewportChanged {
-            visible_rows: 6,
-            text_width: 482,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let resize = restored.update(viewport_changed(id, 6, 482));
     run_task(&mut restored, resize);
     assert_eq!(
         restored
@@ -554,16 +528,7 @@ fn streamed_session_restores_immediately_when_geometry_was_already_measured() {
         ..Default::default()
     });
     let id = restored.workspace.active_document_id();
-    let _ = restored.update(Message::EditorAction(
-        id,
-        EditorAction::ViewportChanged {
-            visible_rows: 6,
-            text_width: 802,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let _ = restored.update(viewport_changed(id, 6, 802));
     let document = restored.workspace.document_mut(id).unwrap();
     let generation = document.load_generation().unwrap();
     assert!(document.replace_loading_preview(
@@ -586,16 +551,7 @@ fn streamed_session_restores_immediately_when_geometry_was_already_measured() {
     );
 
     let _ = restored.update(Message::EditorAction(id, EditorAction::ScrollToRow(30)));
-    let resize = restored.update(Message::EditorAction(
-        id,
-        EditorAction::ViewportChanged {
-            visible_rows: 6,
-            text_width: 402,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let resize = restored.update(viewport_changed(id, 6, 402));
     run_task(&mut restored, resize);
     assert_eq!(
         restored
@@ -605,6 +561,70 @@ fn streamed_session_restores_immediately_when_geometry_was_already_measured() {
             .scroll
             .first_visible_row,
         60
+    );
+}
+
+#[test]
+fn scrolling_a_loading_preview_overrides_the_saved_top() {
+    let mut app = ready(Session {
+        documents: vec![SessionDocument {
+            path: Some(std::path::absolute("scroll-preview.txt").unwrap()),
+            first_visible_position: Some((90, 0)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let id = app.workspace.active_document_id();
+    let document = app.workspace.document_mut(id).unwrap();
+    let generation = document.load_generation().unwrap();
+    let text = "line\n".repeat(100);
+    assert!(document.replace_loading_preview(generation, &text, true, 500, None));
+    let _ = app.update(Message::EditorAction(id, EditorAction::ScrollLines(12)));
+    let document = app.workspace.document_mut(id).unwrap();
+    assert!(document.complete_streaming_load(generation, TextEncoding::Utf8));
+    let _ = app.update(Message::None);
+    assert_eq!(
+        app.workspace.document(id).unwrap().scroll.first_visible_row,
+        12
+    );
+}
+
+#[test]
+fn saved_folds_still_collapse_after_the_user_scrolls_away() {
+    let mut app = ready(Session {
+        documents: vec![SessionDocument {
+            text: Some(format!(
+                "fn main() {{\n    work();\n}}\n{}",
+                "line\n".repeat(100)
+            )),
+            first_visible_position: Some((90, 0)),
+            collapsed_folds: vec![(0, 2)],
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let id = app.workspace.active_document_id();
+    let _ = app.update(viewport_changed(id, 10, 642));
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.scroll.first_visible_row, 90);
+    let (buffer, request) = document.analysis_request().unwrap();
+    let _ = app.update(Message::EditorAction(id, EditorAction::ScrollToRow(20)));
+    assert_eq!(
+        app.snapshot_session().documents[0].first_visible_position,
+        Some((20, 0))
+    );
+    let _ = app.update(Message::DocumentAnalyzed(
+        crate::core::document::analyze_document(buffer, request),
+    ));
+    let document = app.workspace.document(id).unwrap();
+    assert!(
+        document
+            .folds
+            .is_collapsed(crate::editor::FoldRange::new(0, 2))
+    );
+    assert_eq!(
+        document.session_top_position(),
+        Some(EditorPosition::new(20, 0))
     );
 }
 
@@ -620,16 +640,7 @@ fn wrapped_session_keeps_exact_header_position_until_saved_folds_are_restored() 
         ..Default::default()
     });
     let id = restored.workspace.active_document_id();
-    let _ = restored.update(Message::EditorAction(
-        id,
-        EditorAction::ViewportChanged {
-            visible_rows: 4,
-            text_width: 90,
-            character_width_milli: 8000,
-            font_size_milli: 14_545,
-            hint_factor_milli: None,
-        },
-    ));
+    let _ = restored.update(viewport_changed(id, 4, 90));
     assert_eq!(
         restored.snapshot_session().documents[0].first_visible_position,
         Some((0, 30))

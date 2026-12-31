@@ -67,7 +67,7 @@ fn drag_scroll_lines(y: f32, layout: EditorLayout) -> i32 {
 fn drag_scroll_row(y: f32, layout: EditorLayout, row_count: usize) -> usize {
     let first_row = layout.scroll.first_visible_row;
     let lines = drag_scroll_lines(y, layout);
-    let last_page = row_count.saturating_sub(layout.complete_visible_row_capacity().max(1));
+    let last_page = layout.last_page_start(row_count);
 
     if lines.is_negative() {
         first_row.saturating_sub(lines.unsigned_abs() as usize)
@@ -162,10 +162,7 @@ fn drag_selection_position<Message, Renderer>(
 where
     Renderer: text::Renderer<Font = Font>,
 {
-    let last_page = context
-        .viewport
-        .visible_row_count()
-        .saturating_sub(layout.complete_visible_row_capacity().max(1));
+    let last_page = layout.last_page_start(context.viewport.visible_row_count());
     if position.y < 0.0 && layout.scroll.first_visible_row == 0 {
         return (EditorPosition::new(0, 0), Some(0));
     }
@@ -180,9 +177,7 @@ where
     let position = Point::new(
         position.x.clamp(0.0, layout.width.max(0.0)),
         if (0.0..layout.height).contains(&position.y) {
-            position
-                .y
-                .max((layout.metrics.padding_top - layout.vertical_offset_px).max(0.0))
+            position.y.max(layout.first_row_y())
         } else {
             position.y.clamp(layout.metrics.padding_top, last_row_y)
         },

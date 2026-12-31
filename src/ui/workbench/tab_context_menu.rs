@@ -129,6 +129,7 @@ impl Widget<Message, Theme, Renderer> for TabContextMenu<'_> {
                 viewport,
             );
             if let Some(target) = geometry.tab_at(point) {
+                crate::ui::editor_context_menu::cancel_editor_drag(&mut tree.children[0]);
                 let entries = entries(
                     self.workspace,
                     self.editor_window,

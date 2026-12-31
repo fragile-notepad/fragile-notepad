@@ -59,6 +59,24 @@ pub(in crate::app) mod test_support {
         app.files.pending_auto_saves().iter().copied().collect()
     }
 
+    /// Reports a measured editor with eight-pixel character cells.
+    pub(in crate::app) fn viewport_changed(
+        id: crate::core::DocumentId,
+        visible_rows: usize,
+        text_width: u32,
+    ) -> Message {
+        Message::EditorAction(
+            id,
+            EditorAction::ViewportChanged {
+                visible_rows,
+                text_width,
+                character_width_milli: 8000,
+                font_size_milli: 14_545,
+                hint_factor_milli: None,
+            },
+        )
+    }
+
     pub(super) fn set_active_document_text(app: &mut App, text: &str, selection: EditorSelection) {
         let document = app
             .workspace

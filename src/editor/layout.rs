@@ -109,8 +109,12 @@ impl EditorLayout {
         }
     }
 
+    pub(crate) fn first_row_y(self) -> f32 {
+        self.metrics.padding_top - self.vertical_offset_px
+    }
+
     pub fn visible_row_capacity(self) -> usize {
-        let height = self.height - self.metrics.padding_top + self.vertical_offset_px;
+        let height = self.height - self.first_row_y();
         if self.metrics.line_height <= 0.0 || height <= 0.0 {
             return 0;
         }
@@ -126,6 +130,10 @@ impl EditorLayout {
         }
 
         ((self.height - self.metrics.padding_top) / self.metrics.line_height).floor() as usize
+    }
+
+    pub(crate) fn last_page_start(self, row_count: usize) -> usize {
+        row_count.saturating_sub(self.complete_visible_row_capacity().max(1))
     }
 }
 
@@ -241,7 +249,7 @@ pub fn hit_visible_row(
     layout: EditorLayout,
     viewport: &ViewportModel,
 ) -> Option<(usize, usize)> {
-    let content_y = y - layout.metrics.padding_top + layout.vertical_offset_px;
+    let content_y = y - layout.first_row_y();
     if content_y < 0.0 || layout.metrics.line_height <= 0.0 {
         return None;
     }
@@ -254,7 +262,7 @@ pub fn hit_visible_row(
 }
 
 pub fn row_y(visible_row: usize, layout: EditorLayout) -> f32 {
-    layout.metrics.padding_top - layout.vertical_offset_px
+    layout.first_row_y()
         + visible_row.saturating_sub(layout.scroll.first_visible_row) as f32
             * layout.metrics.line_height
 }

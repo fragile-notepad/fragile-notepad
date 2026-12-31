@@ -229,7 +229,6 @@ mod profile {
                         &mut tree,
                         app,
                         window_id,
-                        size,
                         bounds,
                         name,
                         frame,
@@ -435,11 +434,11 @@ mod profile {
         tree: &mut Tree,
         app: &mut App,
         window_id: window::Id,
-        size: Size,
         bounds: Rectangle,
         name: &str,
         frame: u32,
     ) {
+        let size = bounds.size();
         let mut messages = Vec::new();
         {
             let mut content = app.view(window_id);
@@ -510,10 +509,15 @@ mod profile {
         }
         if name == "app-drag" && frame > 0 {
             assert!(
-                messages.iter().any(|message| matches!(
-                    message,
-                    Message::EditorAction(_, EditorAction::ScrollToRow(_))
-                )),
+                messages.iter().any(|mut message| {
+                    while let Message::ForWindow(_, inner) = message {
+                        message = inner;
+                    }
+                    matches!(
+                        message,
+                        Message::EditorAction(_, EditorAction::ScrollToPosition(_))
+                    )
+                }),
                 "scrollbar drag must publish scrolling"
             );
         }

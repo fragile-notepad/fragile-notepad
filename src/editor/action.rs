@@ -30,6 +30,7 @@ pub enum EditorAction {
     JoinLines,
     ScrollLines(i32),
     ScrollToRow(usize),
+    ScrollToPosition(EditorPosition),
     ScrollToHorizontal {
         /// Absolute horizontal offset in pixels multiplied by 1000.
         offset_milli: u64,

@@ -668,7 +668,7 @@ mod profile {
                         unscoped(&message),
                         Message::EditorAction(
                             _,
-                            EditorAction::ScrollLines(_) | EditorAction::ScrollToRow(_)
+                            EditorAction::ScrollLines(_) | EditorAction::ScrollToPosition(_)
                         )
                     ) {
                         counters.scroll_messages += 1;

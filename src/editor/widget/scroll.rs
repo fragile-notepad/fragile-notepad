@@ -105,9 +105,7 @@ impl ScrollAnimation {
         max_horizontal_px: f32,
         now: Instant,
     ) -> bool {
-        let max_row = self
-            .row_count
-            .saturating_sub(self.layout.complete_visible_row_capacity().max(1));
+        let max_row = self.layout.last_page_start(self.row_count);
         let (current, current_horizontal) = self.position(now);
         let reversing =
             self.animating(now) && (self.target_rows - current) * f64::from(lines) < 0.0;
@@ -151,6 +149,10 @@ impl ScrollAnimation {
         self.layout.scroll.first_visible_row
     }
 
+    pub(super) fn target_offsets(self) -> (usize, u64) {
+        (self.target_row(), self.target_horizontal_milli())
+    }
+
     /// Applies precise input from the displayed position, without an easing tail.
     pub(super) fn scroll_direct(
         &mut self,
@@ -167,14 +169,14 @@ impl ScrollAnimation {
         changed || was_animating
     }
 
-    /// Applies whole wheel lines without animation, allowing the last row at the top.
+    /// Applies whole wheel lines without animation.
     pub(super) fn scroll_lines(&mut self, lines: i32) -> bool {
         let target = self
             .layout
             .scroll
             .first_visible_row
             .saturating_add_signed(lines as isize)
-            .min(self.row_count.saturating_sub(1));
+            .min(self.layout.last_page_start(self.row_count));
         if target == self.layout.scroll.first_visible_row {
             return false;
         }
@@ -205,9 +207,7 @@ impl ScrollAnimation {
         } else {
             (current, current_horizontal)
         };
-        let max_row = self
-            .row_count
-            .saturating_sub(self.layout.complete_visible_row_capacity().max(1));
+        let max_row = self.layout.last_page_start(self.row_count);
         let target_rows = (previous_rows + f64::from(lines)).clamp(0.0, max_row as f64);
         let horizontal = (previous_horizontal + f64::from(horizontal_px))
             .clamp(0.0, f64::from(max_horizontal_px));

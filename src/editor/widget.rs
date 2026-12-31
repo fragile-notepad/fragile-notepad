@@ -657,7 +657,7 @@ where
         let scrollbar_thumb =
             vertical_scrollbar_geometry(editor_layout, self.viewport.visible_row_count())
                 .filter(|scrollbar| scrollbar.track.contains(position))
-                .map(|scrollbar| scrollbar.thumb)
+                .map(|scrollbar| scrollbar.thumb_hit_bounds())
                 .or_else(|| {
                     horizontal_scrollbar_geometry(
                         editor_layout,
@@ -665,7 +665,7 @@ where
                         self.metrics.text_origin_x(self.decorations),
                     )
                     .filter(|scrollbar| scrollbar.track.contains(position))
-                    .map(|scrollbar| scrollbar.thumb)
+                    .map(|scrollbar| scrollbar.thumb_hit_bounds())
                 });
         if let Some(thumb) = scrollbar_thumb {
             return if thumb.contains(position) {

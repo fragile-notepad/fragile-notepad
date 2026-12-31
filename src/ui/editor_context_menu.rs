@@ -41,6 +41,21 @@ struct State {
     popup: PopupState,
 }
 
+type EditorState = AdvancedEditorState<<Renderer as text::Renderer>::Paragraph>;
+
+// A popup can consume the mouse release even when the press was in the editor.
+pub(super) fn cancel_editor_drag(tree: &mut Tree) {
+    if tree.tag == tree::Tag::of::<EditorState>() {
+        tree.state
+            .downcast_mut::<EditorState>()
+            .cancel_pointer_drag();
+    } else {
+        for child in &mut tree.children {
+            cancel_editor_drag(child);
+        }
+    }
+}
+
 impl Widget<Message, Theme, Renderer> for EditorContextMenu<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
@@ -57,6 +72,9 @@ impl Widget<Message, Theme, Renderer> for EditorContextMenu<'_> {
             state.document = Some(self.document.id);
         }
         tree.diff_children(std::slice::from_mut(&mut self.editor));
+        if !self.enabled {
+            cancel_editor_drag(&mut tree.children[0]);
+        }
     }
 
     fn size(&self) -> Size<Length> {
@@ -134,13 +152,11 @@ impl Widget<Message, Theme, Renderer> for EditorContextMenu<'_> {
             });
         let focused = tree.children[0]
             .state
-            .downcast_ref::<AdvancedEditorState<<Renderer as text::Renderer>::Paragraph>>()
+            .downcast_ref::<EditorState>()
             .is_focused();
         let keyboard_open = self.enabled && focused && is_context_menu_key(event);
         if keyboard_open {
-            let editor_state = tree.children[0]
-                .state
-                .downcast_mut::<AdvancedEditorState<<Renderer as text::Renderer>::Paragraph>>();
+            let editor_state = tree.children[0].state.downcast_mut::<EditorState>();
             editor_state.finish_scrolling();
             editor_state.unfocus();
             editor_state.focus();

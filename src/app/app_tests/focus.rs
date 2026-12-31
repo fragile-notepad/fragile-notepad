@@ -18,7 +18,11 @@ fn test_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-struct FocusedInput(Option<widget::Id>);
+#[derive(Default)]
+struct FocusedInput {
+    id: Option<widget::Id>,
+    editor_bounds: Option<iced::Rectangle>,
+}
 
 impl operation::Operation for FocusedInput {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn operation::Operation)) {
@@ -28,15 +32,18 @@ impl operation::Operation for FocusedInput {
     fn focusable(
         &mut self,
         id: Option<&widget::Id>,
-        _bounds: iced::Rectangle,
+        bounds: iced::Rectangle,
         state: &mut dyn operation::Focusable,
     ) {
+        if id == Some(&widget::Id::new(crate::ui::editor::EDITOR_ID)) {
+            self.editor_bounds = Some(bounds);
+        }
         if state.is_focused() {
             assert!(
-                self.0.is_none(),
+                self.id.is_none(),
                 "only one widget should own keyboard focus"
             );
-            self.0 = id.cloned();
+            self.id = id.cloned();
         }
     }
 }
@@ -45,6 +52,8 @@ struct ViewHarness {
     renderer: iced::Renderer,
     cache: Option<Cache>,
     window: window::Id,
+    size: Size,
+    editor_bounds: Option<iced::Rectangle>,
 }
 
 impl ViewHarness {
@@ -57,6 +66,8 @@ impl ViewHarness {
             .expect("software renderer"),
             cache: Some(Cache::new()),
             window,
+            size: Size::new(1024.0, 768.0),
+            editor_bounds: None,
         }
     }
 
@@ -109,7 +120,7 @@ impl ViewHarness {
         // operations returned by the application update.
         let mut ui = UserInterface::build(
             app.view(self.window),
-            Size::new(1024.0, 768.0),
+            self.size,
             self.cache.take().unwrap(),
             &mut self.renderer,
         );
@@ -127,8 +138,9 @@ impl ViewHarness {
                 panic!("application focus operations must target their editor window");
             }
         }
-        let mut focused = FocusedInput(None);
+        let mut focused = FocusedInput::default();
         ui.operate(&self.renderer, &mut focused);
+        self.editor_bounds = focused.editor_bounds;
         let mut messages = Vec::new();
         let (_, statuses) = ui.update(
             &window::Headless,
@@ -139,7 +151,7 @@ impl ViewHarness {
             &mut messages,
         );
         self.cache = Some(ui.into_cache());
-        (messages, statuses, focused.0)
+        (messages, statuses, focused.id)
     }
 }
 
@@ -575,6 +587,123 @@ fn workbench_overlays_preserve_scrolled_tabs() {
             app.tab_geometry[&native].tabs[0].1.x, first_tab_x,
             "{message:?}"
         );
+    }
+}
+
+fn scrolling_editor(text: &str) -> (App, ViewHarness) {
+    let (mut app, _) = App::new();
+    let start = EditorPosition::new(0, 0);
+    set_active_document_text(&mut app, text, EditorSelection::new(start, start));
+    let view = ViewHarness::new(app.main_window_id.unwrap());
+    (app, view)
+}
+
+#[test]
+fn wheel_input_queued_before_rewrap_keeps_its_source_line() {
+    let (mut app, mut view) = scrolling_editor(&vec!["x".repeat(70); 120].join("\n"));
+    let id = app.workspace.active_document_id();
+    let wide = view.size;
+    view.size.width = 600.0;
+    {
+        let runtime = test_runtime();
+        let _entered = runtime.enter();
+        frame(&mut app, &mut view, Instant::now());
+    }
+    let _ = app.update(Message::EditorAction(id, EditorAction::ScrollToRow(140)));
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.session_top_position().unwrap().line, 70);
+
+    // Iced can collect a wheel event against the old rows while a resize is pending.
+    view.size = wide;
+    let cursor = mouse::Cursor::Available(view.editor_bounds.unwrap().center());
+    let (messages, _, _) = view.update_at(
+        &app,
+        vec![],
+        &[Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: 2.0 },
+            phase: mouse::ScrollPhase::Moved,
+        })],
+        cursor,
+    );
+    for message in messages {
+        let task = app.update(message);
+        run_task(&mut app, task);
+    }
+    let document = app.workspace.document(id).unwrap();
+    assert_eq!(document.viewport.visible_row_count(), 120);
+    assert_eq!(document.session_top_position().unwrap().line, 68);
+}
+
+#[test]
+fn popups_end_editor_scrollbar_drags_even_when_they_take_the_release() {
+    use crate::editor::{EditorLayout, widget::vertical_scrollbar_geometry};
+
+    let runtime = test_runtime();
+    let _entered = runtime.enter();
+    for tab_menu in [true, false] {
+        let (mut app, mut view) = scrolling_editor(&"line\n".repeat(120));
+        frame(&mut app, &mut view, Instant::now());
+        let bounds = view.editor_bounds.unwrap();
+        let document = app.workspace.active_document().unwrap();
+        let layout = EditorLayout::new(
+            crate::ui::editor::metrics(app.settings.zoom),
+            document.scroll,
+            bounds.width,
+            bounds.height,
+        );
+        let bar =
+            vertical_scrollbar_geometry(layout, document.viewport.visible_row_count()).unwrap();
+        let thumb = Point::new(
+            bounds.x + bar.thumb.center_x(),
+            bounds.y + bar.thumb.center_y(),
+        );
+        assert_eq!(
+            view.mouse(
+                &mut app,
+                thumb,
+                mouse::Event::ButtonPressed(mouse::Button::Left)
+            ),
+            Status::Captured
+        );
+        let release = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let position = Point::new(thumb.x, bounds.center_y());
+        view.mouse(&mut app, position, mouse::Event::CursorMoved { position });
+        let first_row = |app: &App| {
+            app.workspace
+                .active_document()
+                .unwrap()
+                .scroll
+                .first_visible_row
+        };
+        assert!(first_row(&app) > 0);
+        let expected;
+        if tab_menu {
+            let tab = app.tab_geometry[&view.window].tabs[0].1.center();
+            view.mouse(&mut app, tab, mouse::Event::CursorMoved { position: tab });
+            expected = first_row(&app);
+            view.mouse(
+                &mut app,
+                tab,
+                mouse::Event::ButtonPressed(mouse::Button::Right),
+            );
+            view.send(
+                &mut app,
+                Message::None,
+                &[release, Event::Window(window::Event::Resized(view.size))],
+            );
+        } else {
+            expected = first_row(&app);
+            view.send(&mut app, Message::GoToLineOpened, &[release]);
+            view.send(&mut app, Message::GoToLineClosed, &[]);
+        }
+        frame(
+            &mut app,
+            &mut view,
+            Instant::now() + Duration::from_millis(500),
+        );
+        let position = Point::new(bounds.center_x(), bounds.y + bounds.height - 1.0);
+        view.mouse(&mut app, position, mouse::Event::CursorMoved { position });
+        assert_eq!(first_row(&app), expected);
     }
 }
 

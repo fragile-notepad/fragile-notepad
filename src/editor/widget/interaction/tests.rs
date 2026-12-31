@@ -158,15 +158,6 @@ impl TestEditor {
                 EditorAction::ScrollToHorizontal { offset_milli } => {
                     self.layout.scroll.horizontal_px = *offset_milli as f32 / 1000.0;
                 }
-                EditorAction::ScrollLines(lines) => {
-                    let max_row = self.viewport.visible_row_count().saturating_sub(1);
-                    self.layout.scroll.first_visible_row = self
-                        .layout
-                        .scroll
-                        .first_visible_row
-                        .saturating_add_signed(*lines as isize)
-                        .min(max_row);
-                }
                 _ => {}
             }
         }

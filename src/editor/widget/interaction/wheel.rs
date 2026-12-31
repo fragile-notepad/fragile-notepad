@@ -5,7 +5,6 @@ use iced::advanced::{Shell, mouse};
 use iced::keyboard;
 use iced::time::{Duration, Instant};
 
-use crate::editor::action::EditorAction;
 use crate::editor::layout::EditorLayout;
 
 use super::super::scroll::ScrollAnimation;
@@ -25,7 +24,7 @@ pub(super) fn scroll_wheel<Message, Paragraph>(
     bounds: Rectangle,
     shell: &mut Shell<'_, Message>,
 ) {
-    let (lines, horizontal_px) = scroll_deltas(
+    let (mut lines, horizontal_px) = scroll_deltas(
         delta,
         state.modifiers,
         context.metrics.line_height,
@@ -36,7 +35,17 @@ pub(super) fn scroll_wheel<Message, Paragraph>(
     } else {
         0.0
     };
-    let new_scroll = || {
+    let whole_lines = animate_wheel && !context.smooth_scrolling;
+    let scroll_horizontal = horizontal_px != 0.0 && max_horizontal_px > 0.0;
+    if whole_lines {
+        lines += state.partial_scroll_lines;
+        state.partial_scroll_lines = lines.fract();
+        lines = lines.trunc();
+        if lines == 0.0 && !scroll_horizontal {
+            return;
+        }
+    }
+    let scroll = state.smooth_scroll.get_or_insert_with(|| {
         ScrollAnimation::new(
             editor_layout,
             context.viewport_key,
@@ -45,54 +54,29 @@ pub(super) fn scroll_wheel<Message, Paragraph>(
             bounds.height,
             context.now,
         )
-    };
-    if !animate_wheel || context.smooth_scrolling {
-        let scroll = state.smooth_scroll.get_or_insert_with(new_scroll);
-        let previous_row = scroll.target_row();
-        let previous_horizontal = scroll.target_horizontal_milli();
-        let changed = if animate_wheel {
-            scroll.scroll_by(lines, horizontal_px, max_horizontal_px, context.now)
-        } else if context.smooth_scrolling && !ended {
-            scroll.scroll_precise(lines, horizontal_px, max_horizontal_px, context.now)
-        } else {
-            scroll.scroll_direct(lines, horizontal_px, max_horizontal_px, context.now)
-        };
-        if scroll.target_row() != previous_row {
-            shell.publish((context.on_action)(EditorAction::ScrollToRow(
-                scroll.target_row(),
-            )));
-        }
-        if scroll.target_horizontal_milli() != previous_horizontal {
-            shell.publish((context.on_action)(EditorAction::ScrollToHorizontal {
-                offset_milli: scroll.target_horizontal_milli(),
-            }));
-        }
-        if changed {
-            mark_scroll_fast(state, shell, context.now);
+    });
+    let previous = scroll.target_offsets();
+    let changed = if whole_lines {
+        let vertical = lines != 0.0 && scroll.scroll_lines(lines as i32);
+        let horizontal = scroll_horizontal
+            && scroll.scroll_direct(0.0, horizontal_px, max_horizontal_px, context.now);
+        if horizontal {
             shell.request_redraw();
         }
+        vertical || horizontal
+    } else if animate_wheel {
+        scroll.scroll_by(lines, horizontal_px, max_horizontal_px, context.now)
+    } else if context.smooth_scrolling && !ended {
+        scroll.scroll_precise(lines, horizontal_px, max_horizontal_px, context.now)
     } else {
-        let lines = lines + state.partial_scroll_lines;
-        let whole_lines = lines.trunc() as i32;
-        state.partial_scroll_lines = lines.fract();
-
-        if whole_lines != 0 {
-            let scroll = state.smooth_scroll.get_or_insert_with(new_scroll);
-            if scroll.scroll_lines(whole_lines) {
-                shell.publish((context.on_action)(EditorAction::ScrollLines(whole_lines)));
-                mark_scroll_fast(state, shell, context.now);
-            }
+        scroll.scroll_direct(lines, horizontal_px, max_horizontal_px, context.now)
+    };
+    if changed {
+        context.publish_scroll_changes(previous, scroll.target_offsets(), shell);
+        if !whole_lines {
+            shell.request_redraw();
         }
-        if horizontal_px != 0.0 && max_horizontal_px > 0.0 {
-            let scroll = state.smooth_scroll.get_or_insert_with(new_scroll);
-            if scroll.scroll_direct(0.0, horizontal_px, max_horizontal_px, context.now) {
-                shell.publish((context.on_action)(EditorAction::ScrollToHorizontal {
-                    offset_milli: scroll.target_horizontal_milli(),
-                }));
-                mark_scroll_fast(state, shell, context.now);
-                shell.request_redraw();
-            }
-        }
+        mark_scroll_fast(state, shell, context.now);
     }
 }
 

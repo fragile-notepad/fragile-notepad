@@ -3,6 +3,19 @@
 use super::*;
 
 #[test]
+fn clicking_top_padding_targets_the_first_displayed_row() {
+    let _guard = crate::font_system_test_guard();
+    for button in [mouse::Button::Left, mouse::Button::Right] {
+        let mut editor = TestEditor::new(&"abcdefgh\n".repeat(100));
+        editor.layout.scroll.first_visible_row = 17;
+        editor.layout.vertical_offset_px = 0.1;
+        let point = Point::new(editor.text_point(0, 2).x, editor.bounds.y + 1.0);
+        editor.press(button, point);
+        assert_eq!(editor.selections.main().cursor, EditorPosition::new(17, 2));
+    }
+}
+
+#[test]
 fn blank_editor_area_targets_end_of_last_line() {
     let buffer = EditorBuffer::from_text("alpha\nbeta");
 

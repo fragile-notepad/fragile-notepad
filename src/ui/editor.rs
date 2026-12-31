@@ -3,7 +3,7 @@ use iced::widget::{container, text};
 use iced::{Element, Fill};
 
 use crate::core::{Document, EditorSettings};
-use crate::editor::{AdvancedEditor, EditorMetrics};
+use crate::editor::{AdvancedEditor, EditorAction, EditorMetrics};
 use crate::message::Message;
 
 pub const EDITOR_ID: &str = "fragile-notepad-editor";
@@ -40,7 +40,19 @@ pub(super) fn view_with_context_menu<'a>(
             theme: settings.syntax_theme,
         },
         document.selection_set().clone(),
-        move |action| Message::EditorAction(document_id, action),
+        move |action| {
+            // A queued resize or wrap result can change row numbers before update.
+            let action = match action {
+                EditorAction::ScrollToRow(row) => {
+                    let Some(position) = document.viewport.row_start_position(row) else {
+                        return Message::None;
+                    };
+                    EditorAction::ScrollToPosition(position)
+                }
+                other => other,
+            };
+            Message::EditorAction(document_id, action)
+        },
     )
     .id(EDITOR_ID)
     .viewport_key(document_id.get())

@@ -22,10 +22,30 @@ pub struct VerticalScrollbarGeometry {
     pub thumb: Rectangle,
 }
 
+impl VerticalScrollbarGeometry {
+    pub(super) fn thumb_hit_bounds(self) -> Rectangle {
+        Rectangle {
+            x: self.track.x,
+            width: self.track.width,
+            ..self.thumb
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct HorizontalScrollbarGeometry {
     pub(super) track: Rectangle,
     pub(super) thumb: Rectangle,
+}
+
+impl HorizontalScrollbarGeometry {
+    pub(super) fn thumb_hit_bounds(self) -> Rectangle {
+        Rectangle {
+            y: self.track.y,
+            height: self.track.height,
+            ..self.thumb
+        }
+    }
 }
 
 /// Places the horizontal scrollbar below the editor's text area.
@@ -73,7 +93,7 @@ pub(super) fn horizontal_offset_for_position(
     };
     let travel = scrollbar.track.width - scrollbar.thumb.width;
     if travel <= 0.0 {
-        return 0.0;
+        return layout.scroll.horizontal_px.clamp(0.0, max_offset);
     }
     let left = (x - grab_offset_x - scrollbar.track.x).clamp(0.0, travel);
 
@@ -84,9 +104,8 @@ pub fn vertical_scrollbar_geometry(
     layout: EditorLayout,
     total_visible_rows: usize,
 ) -> Option<VerticalScrollbarGeometry> {
-    let visible_rows = layout.complete_visible_row_capacity().max(1);
-
-    if total_visible_rows <= visible_rows || layout.height <= 0.0 {
+    let max_first_row = layout.last_page_start(total_visible_rows);
+    if max_first_row == 0 || layout.height <= 0.0 {
         return None;
     }
 
@@ -101,17 +120,13 @@ pub fn vertical_scrollbar_geometry(
         return None;
     }
 
+    let visible_rows = total_visible_rows - max_first_row;
     let thumb_height = (track.height * visible_rows as f32 / total_visible_rows as f32)
         .clamp(MIN_SCROLLBAR_THUMB_HEIGHT.min(track.height), track.height);
-    let max_first_row = total_visible_rows.saturating_sub(visible_rows);
-    let travel = (track.height - thumb_height).max(0.0);
-    let progress = if max_first_row == 0 {
-        0.0
-    } else {
-        let first_row = layout.scroll.first_visible_row as f64
-            + f64::from(layout.vertical_offset_px / layout.metrics.line_height);
-        (first_row / max_first_row as f64).clamp(0.0, 1.0) as f32
-    };
+    let travel = track.height - thumb_height;
+    let first_row = layout.scroll.first_visible_row as f64
+        + f64::from(layout.vertical_offset_px / layout.metrics.line_height);
+    let progress = (first_row / max_first_row as f64).clamp(0.0, 1.0) as f32;
     let thumb = Rectangle {
         x: track.x + VERTICAL_SCROLLBAR_MARGIN,
         y: track.y + travel * progress,
@@ -128,21 +143,17 @@ pub fn scrollbar_row_for_position(
     layout: EditorLayout,
     total_visible_rows: usize,
 ) -> usize {
-    let visible_rows = layout.complete_visible_row_capacity().max(1);
-    let max_first_row = total_visible_rows.saturating_sub(visible_rows);
-
-    if max_first_row == 0 {
-        return 0;
-    }
-
     let Some(scrollbar) = vertical_scrollbar_geometry(layout, total_visible_rows) else {
         return 0;
     };
-    let travel = (scrollbar.track.height - scrollbar.thumb.height).max(1.0);
-    let top = (y - grab_offset_y).clamp(scrollbar.track.y, scrollbar.track.y + travel)
-        - scrollbar.track.y;
+    let max_first_row = layout.last_page_start(total_visible_rows);
+    let travel = scrollbar.track.height - scrollbar.thumb.height;
+    if travel <= 0.0 {
+        return layout.scroll.first_visible_row.min(max_first_row);
+    }
+    let top = (y - grab_offset_y - scrollbar.track.y).clamp(0.0, travel);
 
-    ((top / travel) * max_first_row as f32).round() as usize
+    (f64::from(top) / f64::from(travel) * max_first_row as f64).round() as usize
 }
 
 #[cfg(test)]
@@ -240,6 +251,19 @@ mod tests {
                     .is_finite()
             );
         }
+    }
+
+    #[test]
+    fn a_thumb_that_fills_the_track_cannot_move_the_view() {
+        let mut layout =
+            EditorLayout::new(EditorMetrics::default(), ScrollOffset::ZERO, 130.0, 30.0);
+        layout.scroll.first_visible_row = 25;
+        layout.scroll.horizontal_px = 60.0;
+        assert_eq!(scrollbar_row_for_position(26.0, 4.0, layout, 100), 25);
+        assert_eq!(
+            horizontal_offset_for_position(95.0, 4.0, layout, 100.0, 86.0),
+            60.0
+        );
     }
 
     #[test]

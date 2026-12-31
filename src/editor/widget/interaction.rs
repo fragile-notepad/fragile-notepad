@@ -57,6 +57,24 @@ pub(super) struct InteractionContext<'a, Message> {
     pub(super) on_action: &'a dyn Fn(EditorAction) -> Message,
 }
 
+impl<Message> InteractionContext<'_, Message> {
+    fn publish_scroll_changes(
+        &self,
+        (previous_row, previous_horizontal): (usize, u64),
+        (row, offset_milli): (usize, u64),
+        shell: &mut Shell<'_, Message>,
+    ) {
+        if row != previous_row {
+            shell.publish((self.on_action)(EditorAction::ScrollToRow(row)));
+        }
+        if offset_milli != previous_horizontal {
+            shell.publish((self.on_action)(EditorAction::ScrollToHorizontal {
+                offset_milli,
+            }));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct UpdateOutcome {
     pub(super) perf_event: &'static str,
@@ -181,19 +199,9 @@ where
         Event::Mouse(mouse::Event::ButtonPressed(_)) | Event::Window(window::Event::Unfocused)
     ) && let Some(scroll) = state.smooth_scroll.as_mut()
     {
-        let previous_row = scroll.target_row();
-        let previous_horizontal = scroll.target_horizontal_milli();
+        let previous = scroll.target_offsets();
         scroll.stop(context.now);
-        if scroll.target_row() != previous_row {
-            shell.publish((context.on_action)(EditorAction::ScrollToRow(
-                scroll.target_row(),
-            )));
-        }
-        if scroll.target_horizontal_milli() != previous_horizontal {
-            shell.publish((context.on_action)(EditorAction::ScrollToHorizontal {
-                offset_milli: scroll.target_horizontal_milli(),
-            }));
-        }
+        context.publish_scroll_changes(previous, scroll.target_offsets(), shell);
         shell.request_redraw();
     }
     let editor_layout = state
@@ -208,8 +216,12 @@ where
 
     match event {
         Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-            if state.modifiers.shift() != modifiers.shift() {
+            if state.modifiers.shift() != modifiers.shift()
+                || state.modifiers.control() != modifiers.control()
+                || state.modifiers.command() != modifiers.command()
+            {
                 state.wheel_input = Default::default();
+                state.partial_scroll_lines = 0.0;
             }
             state.modifiers = *modifiers;
         }
@@ -262,7 +274,7 @@ where
                 context.metrics.text_origin_x(context.decorations),
             ) && scrollbar.track.contains(position)
             {
-                let grab_offset = if scrollbar.thumb.contains(position) {
+                let grab_offset = if scrollbar.thumb_hit_bounds().contains(position) {
                     position.x - scrollbar.thumb.x
                 } else {
                     scrollbar.thumb.width / 2.0
@@ -303,18 +315,18 @@ where
                 && scrollbar.track.contains(position)
             {
                 state.smooth_scroll = None;
-                if scrollbar.thumb.contains(position) {
+                if scrollbar.thumb_hit_bounds().contains(position) {
                     state.scrollbar_grab_offset_y = Some(position.y - scrollbar.thumb.y);
                 } else {
+                    let grab_offset = scrollbar.thumb.height / 2.0;
+                    state.scrollbar_grab_offset_y = Some(grab_offset);
                     let target_row = scrollbar_row_for_position(
                         position.y,
-                        0.0,
+                        grab_offset,
                         editor_layout,
                         context.viewport.visible_row_count(),
                     );
                     shell.publish((context.on_action)(EditorAction::ScrollToRow(target_row)));
-                    state.scrollbar_grab_offset_y =
-                        Some((scrollbar.thumb.height / 2.0).min(position.y));
                 }
 
                 state.is_focused = true;
@@ -327,20 +339,14 @@ where
                 return outcome;
             }
 
+            // The gap above the first row belongs to that row. Only blank
+            // space below the text should place the caret at the file end.
+            let position = Point::new(position.x, position.y.max(editor_layout.first_row_y()));
             let clicked_row =
                 hit_visible_row(position.y, editor_layout, context.viewport).map(|(row, _)| row);
             let clicked_row_start = clicked_row
-                .and_then(|row| {
-                    let line = context.viewport.visible_row_to_document_line(row)?;
-                    let segment = context.viewport.row_segment(row, context.buffer)?;
-                    Some(
-                        context
-                            .viewport
-                            .source_position(EditorPosition::new(line, segment.start_column))
-                            .column,
-                    )
-                })
-                .unwrap_or(0);
+                .and_then(|row| context.viewport.row_start_position(row))
+                .map_or(0, |position| position.column);
             let hit = hit_test(
                 position.x,
                 position.y,
@@ -468,7 +474,7 @@ where
                 state.preedit = None;
 
                 let text_position =
-                    Point::new(position.x, position.y.max(context.metrics.padding_top));
+                    Point::new(position.x, position.y.max(editor_layout.first_row_y()));
                 let hit = measured_text_hit_target_with_context(
                     text_position,
                     editor_layout,
@@ -611,8 +617,11 @@ where
                 ) =>
         {
             outcome.perf_event = "editor_wheel";
-            let animate_wheel =
-                state
+            let (mouse::ScrollDelta::Lines { x, y } | mouse::ScrollDelta::Pixels { x, y }) = *delta;
+            // The application handles modified vertical wheel input as zoom.
+            let zooming = y != 0.0 && (state.modifiers.command() || state.modifiers.control());
+            let animate_wheel = !zooming
+                && state
                     .wheel_input
                     .should_animate_with_phase(*delta, *phase, context.now);
             let ended = matches!(
@@ -630,12 +639,7 @@ where
             if !cursor.is_over(bounds) || *phase == mouse::ScrollPhase::Cancelled {
                 return outcome;
             }
-            let delta = *delta;
-            if matches!(
-                delta,
-                mouse::ScrollDelta::Lines { x: 0.0, y: 0.0 }
-                    | mouse::ScrollDelta::Pixels { x: 0.0, y: 0.0 }
-            ) {
+            if zooming || (x == 0.0 && y == 0.0) {
                 shell.capture_event();
                 outcome.should_capture = true;
                 return outcome;
@@ -643,7 +647,7 @@ where
             wheel::scroll_wheel(
                 &context,
                 state,
-                delta,
+                *delta,
                 animate_wheel,
                 ended,
                 editor_layout,

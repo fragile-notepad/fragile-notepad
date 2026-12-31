@@ -269,8 +269,8 @@ fn thumbs_can_be_dragged_from_the_hit_area_outside_the_thin_idle_paint() {
             );
             assert!(
                 dragged.iter().any(|message| match message {
-                    Message::EditorAction(_, EditorAction::ScrollToRow(row)) =>
-                        axis == "vertical" && *row > 0,
+                    Message::EditorAction(_, EditorAction::ScrollToPosition(position)) =>
+                        axis == "vertical" && position.line > 0,
                     Message::EditorAction(_, EditorAction::ScrollToHorizontal { offset_milli }) =>
                         axis == "horizontal" && *offset_milli > 0,
                     _ => false,

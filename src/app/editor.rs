@@ -1,15 +1,12 @@
-use crate::message::HistoryMessage;
 use iced::{Task, clipboard};
+use std::time::Duration;
 
 use super::App;
 use crate::core::DocumentId;
-use std::time::Duration;
-
-const VIEWPORT_GEOMETRY_SETTLE_DELAY: Duration = Duration::from_millis(80);
 use crate::editor::{
     CaretMotion, EditorAction, EditorPosition, EditorSelection, FunctionEntry, document_end,
 };
-use crate::message::{ClipboardReadResult, Message, PasteRequest};
+use crate::message::{ClipboardReadResult, HistoryMessage, Message, PasteRequest};
 
 use super::editor_ops::folds::{
     set_all_folds_collapsed, set_current_fold_collapsed, toggle_current_fold, toggle_fold,
@@ -25,6 +22,8 @@ use super::editor_ops::{
     paste_selection, replace_selection, selected_text, selection_set_is_all_carets,
     split_selection_into_lines, trim_trailing_spaces, unindent, uppercase_selection,
 };
+
+const VIEWPORT_GEOMETRY_SETTLE_DELAY: Duration = Duration::from_millis(80);
 
 impl App {
     pub(super) fn update_editor(
@@ -85,10 +84,11 @@ impl App {
         )
         .then(|| self.outline_entries_for_editor_action(document_id))
         .flatten();
-        let reveal_caret = action.mutates_document()
-            || matches!(action, EditorAction::MoveCaret(_) | EditorAction::Select(_));
-        self.apply_editor_action(document_id, action, entries.as_deref());
-        if reveal_caret && let Some(document) = self.workspace.document_mut(document_id) {
+        let navigate = matches!(action, EditorAction::MoveCaret(_) | EditorAction::Select(_));
+        let changed = self.apply_editor_action(document_id, action, entries.as_deref());
+        if (changed || navigate)
+            && let Some(document) = self.workspace.document_mut(document_id)
+        {
             document.ensure_caret_visible();
         }
 
@@ -262,24 +262,19 @@ impl App {
             EditorAction::TrimTrailingSpaces => trim_trailing_spaces(document, tab_width),
             EditorAction::JoinLines => join_lines(document),
             EditorAction::ScrollLines(lines) => {
-                let max = document.viewport.visible_row_count().saturating_sub(1);
-                let next = if lines.is_negative() {
-                    document
-                        .scroll
-                        .first_visible_row
-                        .saturating_sub(lines.unsigned_abs() as usize)
-                } else {
-                    document
-                        .scroll
-                        .first_visible_row
-                        .saturating_add(lines as usize)
-                };
-                document.scroll.first_visible_row = next.min(max);
+                let next = document
+                    .scroll
+                    .first_visible_row
+                    .saturating_add_signed(lines as isize);
+                document.scroll_to_row(next);
                 false
             }
             EditorAction::ScrollToRow(row) => {
-                let max = document.viewport.visible_row_count().saturating_sub(1);
-                document.scroll.first_visible_row = row.min(max);
+                document.scroll_to_row(row);
+                false
+            }
+            EditorAction::ScrollToPosition(position) => {
+                document.scroll_to_position(position);
                 false
             }
             EditorAction::ScrollToHorizontal { offset_milli } => {
@@ -297,15 +292,16 @@ impl App {
                 font_size_milli,
                 hint_factor_milli,
             } => {
-                document.request_viewport_geometry(
+                if document.request_viewport_geometry(
                     visible_rows,
                     text_width as f32,
                     character_width_milli as f32 / 1000.0,
                     font_size_milli as f32 / 1000.0,
                     hint_factor_milli.map(|scale| scale as f32 / 1000.0),
-                );
-                document.set_word_wrap(self.settings.word_wrap);
-                document.finish_session_scroll_restore();
+                ) {
+                    document.set_word_wrap(self.settings.word_wrap);
+                    document.finish_session_scroll_restore();
+                }
                 false
             }
             EditorAction::ToggleFold(range) => {
@@ -379,34 +375,25 @@ impl App {
                 super::editor_ops::move_selection(document, &source, target, tab_width)
             }
             EditorAction::PlaceCaret(position) => {
-                document.preferred_vertical_column = None;
-                document.clear_caret_row_affinity();
-                let position = document.buffer.clamp_position(position);
-                document.set_main_selection(EditorSelection::new(position, position));
+                document.set_pointer_selection(EditorSelection::new(position, position), None);
                 false
             }
             EditorAction::PlaceCaretOnRow { position, row } => {
-                document.preferred_vertical_column = None;
-                let position = document.buffer.clamp_position(position);
-                document.set_main_selection(EditorSelection::new(position, position));
-                document.set_caret_row_affinity(position, row);
+                document.set_pointer_selection(EditorSelection::new(position, position), Some(row));
                 false
             }
             EditorAction::SelectWordAt(position) => {
+                document.cancel_scroll_restore();
                 document.clear_caret_row_affinity();
                 select_word_at(document, position);
                 false
             }
             EditorAction::SelectRegion(selection) => {
-                document.preferred_vertical_column = None;
-                document.clear_caret_row_affinity();
-                document.set_main_selection(selection);
+                document.set_pointer_selection(selection, None);
                 false
             }
             EditorAction::SelectRegionOnRow { selection, row } => {
-                document.preferred_vertical_column = None;
-                document.set_main_selection(selection);
-                document.set_caret_row_affinity(document.main_selection().cursor, row);
+                document.set_pointer_selection(selection, Some(row));
                 false
             }
             EditorAction::AddCaretAbove => {

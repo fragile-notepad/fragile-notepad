@@ -130,14 +130,21 @@ impl Iso2022JpDecoder {
         loop_preamble = {},
         eof = {
             match self.decoder_state {
-                Iso2022JpDecoderState::TrailByte | Iso2022JpDecoderState::EscapeStart => {
+                Iso2022JpDecoderState::TrailByte
+                | Iso2022JpDecoderState::EscapeStart
+                | Iso2022JpDecoderState::Escape => {
+                    // A preceding error may have used the last space for U+FFFD.
+                    // Keep the unfinished sequence until the caller can retry.
+                    if let Space::Full(_) = dest.check_space_bmp() {
+                        return (DecoderResult::OutputFull, src_consumed, dest.written());
+                    }
+                    self.pending_prepended = self.decoder_state == Iso2022JpDecoderState::Escape;
                     self.decoder_state = self.output_state;
-                    return (DecoderResult::Malformed(1, 0), src_consumed, dest.written());
-                }
-                Iso2022JpDecoderState::Escape => {
-                    self.pending_prepended = true;
-                    self.decoder_state = self.output_state;
-                    return (DecoderResult::Malformed(1, 1), src_consumed, dest.written());
+                    return (
+                        DecoderResult::Malformed(1, u8::from(self.pending_prepended)),
+                        src_consumed,
+                        dest.written(),
+                    );
                 }
                 _ => {}
             }

@@ -430,8 +430,7 @@ fn mask_retention_grows_lazily_then_resumes_lru_without_evicting_pinned_glyphs()
         )
         .unwrap();
     let expected = capture(&device, &mut encoder, &renderer, &atlas, &viewport);
-    queue.submit([encoder.finish()]);
-    let expected = pixels(&device, &expected);
+    // Leave the original draw pending while the atlas and its bind group change.
     let coordinates: Vec<_> = atlas
         .mask_atlas
         .glyph_cache
@@ -458,7 +457,7 @@ fn mask_retention_grows_lazily_then_resumes_lru_without_evicting_pinned_glyphs()
             atlas.cache_statistics().mask_glyphs,
             before_growth.mask_glyphs
         );
-        assert!(atlas.grow(&device, &queue, &mut fonts, &mut swash, ContentType::Mask));
+        assert!(atlas.grow(&device, &queue, ContentType::Mask));
         for &(key, expected_x, expected_y) in &coordinates {
             let glyph = atlas.mask_atlas.glyph_cache.peek(&key).unwrap();
             let GpuCacheStatus::InAtlas { x, y, .. } = glyph.gpu_cache else {
@@ -468,6 +467,15 @@ fn mask_retention_grows_lazily_then_resumes_lru_without_evicting_pinned_glyphs()
         }
     }
     assert_eq!(atlas.cache_statistics().mask_size, 1024);
+    let grown = capture(&device, &mut encoder, &renderer, &atlas, &viewport);
+    queue.submit([encoder.finish()]);
+    let expected = pixels(&device, &expected);
+    assert!(
+        expected
+            .chunks_exact(4)
+            .any(|pixel| pixel[..3] != [0, 0, 0])
+    );
+    assert_eq!(pixels(&device, &grown), expected);
 
     // Preparing the same text pins every retained mask glyph in the new frame.
     // Rendering must still read the same texels after growth and atlas rebinding.

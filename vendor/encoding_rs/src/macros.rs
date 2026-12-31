@@ -1518,7 +1518,7 @@ macro_rules! public_decode_function{
             // First byte was seen previously.
             let first = [first_byte];
             let mut out_read = 0usize;
-            let (mut first_result, _, mut first_written) =
+            let (mut first_result, first_read, mut first_written) =
                 self.variant
                     .$decode_to_utf_raw(&first[..], dst, false);
             match first_result {
@@ -1533,7 +1533,15 @@ macro_rules! public_decode_function{
                     // Wasn't read from `src`!, leave out_read to 0
                 }
                 DecoderResult::OutputFull => {
-                    panic!("Output buffer must have been too small.");
+                    // The held byte still needs to be decoded on the next call.
+                    debug_assert_eq!(first_read, 0);
+                    self.life_cycle = match first_byte {
+                        0xEF => DecoderLifeCycle::SeenUtf8First,
+                        0xFE => DecoderLifeCycle::SeenUtf16BeFirst,
+                        0xFF => DecoderLifeCycle::SeenUtf16LeFirst,
+                        0xBB => DecoderLifeCycle::ConvertingWithPendingBB,
+                        _ => unreachable!(),
+                    };
                 }
             }
             return (first_result, out_read, first_written);
@@ -1573,7 +1581,14 @@ macro_rules! public_decode_function{
                     first_read = 0usize; // Wasn't read from `src`!
                 }
                 DecoderResult::OutputFull => {
-                    panic!("Output buffer must have been too small.");
+                    // Keep the unconsumed part of EF BB. Both bytes came
+                    // from a previous chunk, so neither counts toward this read.
+                    self.life_cycle = match first_read {
+                        0 => DecoderLifeCycle::SeenUtf8Second,
+                        1 => DecoderLifeCycle::ConvertingWithPendingBB,
+                        _ => DecoderLifeCycle::Converting,
+                    };
+                    first_read = 0;
                 }
             }
             return (first_result, first_read, first_written);

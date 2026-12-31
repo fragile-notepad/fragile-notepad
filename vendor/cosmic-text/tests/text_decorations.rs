@@ -1,6 +1,10 @@
 use common::DrawTestCfg;
 use cosmic_text::{Attrs, Color, Family, UnderlineStyle};
 
+#[expect(
+    dead_code,
+    reason = "Only the other rendering tests use the plain text and ellipsis options"
+)]
 mod common;
 
 fn base_attrs() -> Attrs<'static> {

@@ -26,64 +26,6 @@ use super::scrollbar::{
 };
 use super::style::EditorStyle;
 
-#[cfg(test)]
-mod indent_tests {
-    use super::*;
-    use crate::editor::{CaretRenderPlan, EditorPosition, IndentGuideRenderPlan, RowRenderPlan};
-
-    #[test]
-    fn active_layer_follows_caret_and_stops_at_separate_blocks() {
-        let rows = [vec![1, 2], vec![1, 2], vec![1], vec![1, 2]]
-            .into_iter()
-            .enumerate()
-            .map(|(line, depths)| RowRenderPlan {
-                visible_row: line,
-                line,
-                start_column: 0,
-                start_visual_column: 0,
-                y: line as f32 * 20.0,
-                text_x: 0.0,
-                text: String::new(),
-                line_number: None,
-                is_active_line: line == 1,
-                fold: None,
-                hidden_lines: None,
-                whitespace: vec![],
-                eol: None,
-                indent_guides: depths
-                    .into_iter()
-                    .map(|depth| IndentGuideRenderPlan {
-                        line,
-                        depth,
-                        x: depth as f32 * 40.0,
-                    })
-                    .collect(),
-                projection: Vec::new(),
-                syntax_spans: vec![],
-            })
-            .collect();
-        let mut plan = RenderPlan {
-            rows,
-            selections: vec![],
-            carets: vec![],
-            caret: Some(CaretRenderPlan {
-                position: EditorPosition::new(1, 12),
-                visual_column: None,
-                x: 120.0,
-                y: 20.0,
-                height: 20.0,
-            }),
-        };
-        assert_eq!(active_indent_guide(&plan), Some((2, 0..2)));
-        plan.caret.as_mut().unwrap().x = 40.0;
-        assert_eq!(active_indent_guide(&plan), Some((1, 0..4)));
-        plan.caret.as_mut().unwrap().x = 0.0;
-        assert_eq!(active_indent_guide(&plan), None);
-        plan.caret = None;
-        assert_eq!(active_indent_guide(&plan), None);
-    }
-}
-
 // Highlight only the connected guide containing the primary caret, rather than
 // unrelated blocks which happen to have the same indentation depth.
 fn active_indent_guide(plan: &RenderPlan) -> Option<(usize, std::ops::Range<usize>)> {
@@ -974,4 +916,62 @@ fn draw_text<Renderer>(
         color,
         clip_bounds,
     );
+}
+
+#[cfg(test)]
+mod indent_tests {
+    use super::*;
+    use crate::editor::{CaretRenderPlan, EditorPosition, IndentGuideRenderPlan, RowRenderPlan};
+
+    #[test]
+    fn active_layer_follows_caret_and_stops_at_separate_blocks() {
+        let rows = [vec![1, 2], vec![1, 2], vec![1], vec![1, 2]]
+            .into_iter()
+            .enumerate()
+            .map(|(line, depths)| RowRenderPlan {
+                visible_row: line,
+                line,
+                start_column: 0,
+                start_visual_column: 0,
+                y: line as f32 * 20.0,
+                text_x: 0.0,
+                text: String::new(),
+                line_number: None,
+                is_active_line: line == 1,
+                fold: None,
+                hidden_lines: None,
+                whitespace: vec![],
+                eol: None,
+                indent_guides: depths
+                    .into_iter()
+                    .map(|depth| IndentGuideRenderPlan {
+                        line,
+                        depth,
+                        x: depth as f32 * 40.0,
+                    })
+                    .collect(),
+                projection: Vec::new(),
+                syntax_spans: vec![],
+            })
+            .collect();
+        let mut plan = RenderPlan {
+            rows,
+            selections: vec![],
+            carets: vec![],
+            caret: Some(CaretRenderPlan {
+                position: EditorPosition::new(1, 12),
+                visual_column: None,
+                x: 120.0,
+                y: 20.0,
+                height: 20.0,
+            }),
+        };
+        assert_eq!(active_indent_guide(&plan), Some((2, 0..2)));
+        plan.caret.as_mut().unwrap().x = 40.0;
+        assert_eq!(active_indent_guide(&plan), Some((1, 0..4)));
+        plan.caret.as_mut().unwrap().x = 0.0;
+        assert_eq!(active_indent_guide(&plan), None);
+        plan.caret = None;
+        assert_eq!(active_indent_guide(&plan), None);
+    }
 }

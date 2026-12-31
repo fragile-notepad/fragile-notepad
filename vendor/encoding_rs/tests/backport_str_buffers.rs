@@ -1,6 +1,5 @@
-use encoding_rs::{
-    mem::convert_utf16_to_str_partial, CoderResult, DecoderResult, UTF_8, WINDOWS_1252,
-};
+use encoding_rs::mem::{convert_latin1_to_str_partial, convert_utf16_to_str_partial};
+use encoding_rs::{CoderResult, DecoderResult, UTF_8, WINDOWS_1252};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 #[test]
@@ -43,4 +42,14 @@ fn utf16_str_conversion_preserves_valid_utf8_at_partial_boundary() {
     assert_eq!(convert_utf16_to_str_partial(&utf16, &mut output), (4, 6));
     assert_eq!(&output[..6], "a🙂b");
     assert!(std::str::from_utf8(output.as_bytes()).is_ok());
+}
+
+#[test]
+fn latin1_str_conversion_preserves_valid_utf8_at_partial_boundary() {
+    let mut output = String::from("🙂");
+    assert_eq!(
+        convert_latin1_to_str_partial(b"a\xE9\xFF", &mut output),
+        (2, 3)
+    );
+    assert_eq!(output, "aé\0");
 }

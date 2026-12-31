@@ -821,10 +821,6 @@ impl Renderer {
                 continue;
             };
 
-            if nudge::snap(physical_bounds).is_none() {
-                continue;
-            }
-
             let Some(scissor_rect) = nudge::snap(physical_bounds) else {
                 continue;
             };

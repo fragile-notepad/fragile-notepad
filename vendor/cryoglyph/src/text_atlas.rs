@@ -1,22 +1,18 @@
-use crate::{
-    Cache, CacheKey, FontSystem, GlyphDetails, GpuCacheStatus, SwashCache, text_render::ContentType,
-};
+use crate::{Cache, CacheKey, GlyphDetails, text_render::ContentType};
 use etagere::{Allocation, BucketedAtlasAllocator, size2};
 use lru::LruCache;
 use rustc_hash::FxHasher;
 use std::hash::BuildHasherDefault;
 use wgpu::{
-    BindGroup, DepthStencilState, Device, Extent3d, MultisampleState, Origin3d, Queue,
-    RenderPipeline, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
+    BindGroup, DepthStencilState, Device, Extent3d, MultisampleState, Queue, RenderPipeline,
+    Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
     TextureViewDescriptor,
 };
 
 type Hasher = BuildHasherDefault<FxHasher>;
 
-#[allow(dead_code)]
 pub(crate) struct InnerAtlas {
-    pub kind: Kind,
+    kind: Kind,
     pub texture: Texture,
     pub texture_view: TextureView,
     pub packer: BucketedAtlasAllocator,
@@ -34,14 +30,8 @@ pub(crate) struct InnerAtlas {
 impl InnerAtlas {
     const INITIAL_SIZE: u32 = 256;
 
-    fn new(device: &Device, _queue: &Queue, kind: Kind) -> Self {
-        let max_texture_dimension_2d = device.limits().max_texture_dimension_2d;
-        let size = Self::INITIAL_SIZE.min(max_texture_dimension_2d);
-
-        let packer = BucketedAtlasAllocator::new(size2(size as i32, size as i32));
-
-        // Create a texture to use for our atlas
-        let texture = device.create_texture(&TextureDescriptor {
+    fn create_texture(device: &Device, kind: Kind, size: u32) -> Texture {
+        device.create_texture(&TextureDescriptor {
             label: Some("glyphon atlas"),
             size: Extent3d {
                 width: size,
@@ -52,10 +42,18 @@ impl InnerAtlas {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: kind.texture_format(),
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
+        })
+    }
 
+    fn new(device: &Device, kind: Kind) -> Self {
+        let max_texture_dimension_2d = device.limits().max_texture_dimension_2d;
+        let size = Self::INITIAL_SIZE.min(max_texture_dimension_2d);
+        let packer = BucketedAtlasAllocator::new(size2(size as i32, size as i32));
+        let texture = Self::create_texture(device, kind, size);
         let texture_view = texture.create_view(&TextureViewDescriptor::default());
 
         let glyph_cache = LruCache::unbounded_with_hasher(Hasher::default());
@@ -124,77 +122,26 @@ impl InnerAtlas {
         self.kind.num_channels()
     }
 
-    pub(crate) fn grow(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        font_system: &mut FontSystem,
-        cache: &mut SwashCache,
-    ) -> bool {
+    fn grow(&mut self, device: &Device, queue: &Queue) -> bool {
         if self.size >= self.max_texture_dimension_2d {
             return false;
         }
 
-        // Grow each dimension by a factor of 2. The growth factor was chosen to match the growth
-        // factor of `Vec`.`
-        const GROWTH_FACTOR: u32 = 2;
-        let new_size = (self.size * GROWTH_FACTOR).min(self.max_texture_dimension_2d);
-
+        let new_size = (self.size * 2).min(self.max_texture_dimension_2d);
+        let texture = Self::create_texture(device, self.kind, new_size);
         self.packer.grow(size2(new_size as i32, new_size as i32));
 
-        // Create a texture to use for our atlas
-        self.texture = device.create_texture(&TextureDescriptor {
-            label: Some("glyphon atlas"),
-            size: Extent3d {
-                width: new_size,
-                height: new_size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: self.kind.texture_format(),
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        // The packer preserves coordinates. Submit the copy now so it runs after
+        // queued glyph uploads and before any writes to the larger texture.
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            texture.as_image_copy(),
+            self.texture.size(),
+        );
+        queue.submit([encoder.finish()]);
 
-        // Re-upload glyphs
-        for (&cache_key, glyph) in &self.glyph_cache {
-            let (x, y) = match glyph.gpu_cache {
-                GpuCacheStatus::InAtlas { x, y, .. } => (x, y),
-                GpuCacheStatus::SkipRasterization => continue,
-            };
-
-            let image = cache.get_image_uncached(font_system, cache_key).unwrap();
-
-            let width = image.placement.width as usize;
-            let height = image.placement.height as usize;
-
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: Origin3d {
-                        x: x as u32,
-                        y: y as u32,
-                        z: 0,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                &image.data,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width as u32 * self.kind.num_channels() as u32),
-                    rows_per_image: None,
-                },
-                Extent3d {
-                    width: width as u32,
-                    height: height as u32,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-
+        self.texture = texture;
         self.texture_view = self.texture.create_view(&TextureViewDescriptor::default());
         self.size = new_size;
 
@@ -291,22 +238,18 @@ impl TextAtlas {
     /// Creates a new [`TextAtlas`] with the given [`ColorMode`].
     pub fn with_color_mode(
         device: &Device,
-        queue: &Queue,
+        _queue: &Queue,
         cache: &Cache,
         format: TextureFormat,
         color_mode: ColorMode,
     ) -> Self {
         let color_atlas = InnerAtlas::new(
             device,
-            queue,
             Kind::Color {
-                srgb: match color_mode {
-                    ColorMode::Accurate => true,
-                    ColorMode::Web => false,
-                },
+                srgb: matches!(color_mode, ColorMode::Accurate),
             },
         );
-        let mask_atlas = InnerAtlas::new(device, queue, Kind::Mask);
+        let mask_atlas = InnerAtlas::new(device, Kind::Mask);
 
         let bind_group = cache.create_atlas_bind_group(
             device,
@@ -353,14 +296,9 @@ impl TextAtlas {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        font_system: &mut FontSystem,
-        cache: &mut SwashCache,
         content_type: ContentType,
     ) -> bool {
-        let did_grow = match content_type {
-            ContentType::Mask => self.mask_atlas.grow(device, queue, font_system, cache),
-            ContentType::Color => self.color_atlas.grow(device, queue, font_system, cache),
-        };
+        let did_grow = self.inner_for_content_mut(content_type).grow(device, queue);
 
         if did_grow {
             self.rebind(device);

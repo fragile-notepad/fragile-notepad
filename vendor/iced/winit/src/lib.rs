@@ -49,7 +49,6 @@ use crate::core::time::Instant;
 use crate::core::widget::operation;
 use crate::futures::futures::channel::mpsc;
 use crate::futures::futures::channel::oneshot;
-use crate::futures::futures::stream;
 use crate::futures::futures::task;
 use crate::futures::futures::{Future, StreamExt};
 use crate::futures::subscription;
@@ -613,7 +612,6 @@ where
 }
 
 const RENDER_INJECT_FAILURE_ENV: &str = "FRAGILE_NOTEPAD_RENDER_INJECT_FAILURE";
-const RENDER_INJECT_PREPARE_DELAY_MS_ENV: &str = "FRAGILE_NOTEPAD_RENDER_PREPARE_DELAY_MS";
 const RENDER_COMMIT_PENDING_DELAY_MS_ENV: &str = "FRAGILE_NOTEPAD_RENDER_COMMIT_PENDING_DELAY_MS";
 const RENDER_CLOSE_DURING_COMMIT_PENDING_ENV: &str =
     "FRAGILE_NOTEPAD_RENDER_CLOSE_DURING_COMMIT_PENDING";
@@ -627,8 +625,9 @@ fn injected_backend_failure(phase: &str) -> Option<backend::Error> {
     })
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "wgpu"))]
 fn maybe_delay_backend_prepare() {
-    let Some(delay_ms) = std::env::var(RENDER_INJECT_PREPARE_DELAY_MS_ENV)
+    let Some(delay_ms) = std::env::var("FRAGILE_NOTEPAD_RENDER_PREPARE_DELAY_MS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     else {
@@ -956,10 +955,6 @@ fn strict_closed_before_proof_evidence(
             )
         })
         .collect()
-}
-
-async fn maybe_delay_backend_prepare_async() {
-    maybe_delay_backend_prepare();
 }
 
 async fn run_instance<P>(
@@ -4019,6 +4014,8 @@ fn run_action<'a, P, C>(
             }
             #[cfg(all(not(target_arch = "wasm32"), feature = "wgpu"))]
             backend::Action::PrepareWarmAndCommit(settings, sender) => {
+                use crate::futures::futures::stream;
+
                 if preparing_backend_handoff.is_some() {
                     let _ = sender.send(Err(strict_handoff_error(
                         crate::core::backend::StrictHandoffPhase::Preparing,
@@ -4102,7 +4099,7 @@ fn run_action<'a, P, C>(
 
                 runtime.run(
                     stream::once(async move {
-                        maybe_delay_backend_prepare_async().await;
+                        maybe_delay_backend_prepare();
 
                         let prepared_compositor =
                             C::new(settings, raw_window.clone(), raw_window, shell).await;

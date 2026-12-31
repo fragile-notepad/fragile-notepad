@@ -3553,9 +3553,8 @@ enum DecoderLifeCycle {
     SeenUtf16BeFirst,
     /// The decoder has seen FF.
     SeenUtf16LeFirst,
-    /// Saw EF, BB but not BF, there was a buffer boundary after BB and the
-    /// underlying decoder reported EF as an error, so we need to remember to
-    /// push BB before the next buffer.
+    /// EF BB crossed a chunk boundary and did not start a BOM. The decoder
+    /// consumed EF, but BB is still waiting for output space or error recovery.
     ConvertingWithPendingBB,
     /// No longer looking for a BOM and EOF not yet seen.
     Converting,
@@ -5055,7 +5054,7 @@ fn checked_div(opt: Option<usize>, num: usize) -> Option<usize> {
 #[cfg(feature = "alloc")]
 #[inline(always)]
 fn checked_next_power_of_two(opt: Option<usize>) -> Option<usize> {
-    opt.map(|n| n.next_power_of_two())
+    opt.and_then(usize::checked_next_power_of_two)
 }
 
 #[cfg(feature = "alloc")]

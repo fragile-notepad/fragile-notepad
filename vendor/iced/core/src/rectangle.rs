@@ -251,19 +251,23 @@ impl Rectangle<f32> {
         }
     }
 
-    /// Snaps the [`Rectangle`] to __unsigned__ integer coordinates.
+    /// Rounds both edges to unsigned pixels, clipping at the top and left.
+    /// Returns `None` if no pixels remain.
     pub fn snap(self) -> Option<Rectangle<u32>> {
-        let rounded = self.round();
+        let x = self.x.round() as u32;
+        let y = self.y.round() as u32;
+        let right = (self.x + self.width).round() as u32;
+        let bottom = (self.y + self.height).round() as u32;
 
-        if rounded.width < 1.0 || rounded.height < 1.0 {
+        if right <= x || bottom <= y {
             return None;
         }
 
         Some(Rectangle {
-            x: rounded.x as u32,
-            y: rounded.y as u32,
-            width: rounded.width as u32,
-            height: rounded.height as u32,
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
         })
     }
 

@@ -44,7 +44,7 @@ pub struct WinitSeatState {
     touch_map: AHashMap<i32, TouchPoint>,
 
     /// The text input bound on the seat.
-    text_input: Option<Arc<ZwpTextInputV3>>,
+    text_input: Option<ZwpTextInputV3>,
 
     /// The relative pointer bound on the seat.
     relative_pointer: Option<ZwpRelativePointerV1>,
@@ -132,14 +132,12 @@ impl SeatHandler for WinitState {
             _ => (),
         }
 
-        if let Some(text_input_state) =
-            seat_state.text_input.is_none().then_some(self.text_input_state.as_ref()).flatten()
-        {
-            seat_state.text_input = Some(Arc::new(text_input_state.get_text_input(
+        if let (None, Some(input)) = (&seat_state.text_input, &self.text_input_state) {
+            seat_state.text_input = Some(input.get_text_input(
                 &seat,
                 queue_handle,
                 TextInputData::default(),
-            )));
+            ));
         }
     }
 
@@ -157,10 +155,6 @@ impl SeatHandler for WinitState {
                 return;
             },
         };
-
-        if let Some(text_input) = seat_state.text_input.take() {
-            text_input.destroy();
-        }
 
         match capability {
             SeatCapability::Touch => {
@@ -215,7 +209,10 @@ impl SeatHandler for WinitState {
         _queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
-        let _ = self.seats.remove(&seat.id());
+        // The text input belongs to the seat and survives individual device changes.
+        if let Some(input) = self.seats.remove(&seat.id()).and_then(|state| state.text_input) {
+            input.destroy();
+        }
         self.on_keyboard_destroy(&seat.id());
     }
 }

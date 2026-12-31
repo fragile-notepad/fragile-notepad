@@ -809,14 +809,12 @@ fn folding_gutter_hover_schedules_frames_until_fade_settles() {
                 .fold_fade
                 .get()
                 .animating(Instant::now());
-            let request = shell.redraw_request();
-            if enabled && changed {
-                assert_eq!(request, iced::window::RedrawRequest::NextFrame);
-            } else if fading {
-                assert_eq!(request, iced::window::RedrawRequest::NextFrame);
+            let expected = if (enabled && changed) || fading {
+                iced::window::RedrawRequest::NextFrame
             } else {
-                assert_eq!(request, iced::window::RedrawRequest::Wait);
-            }
+                iced::window::RedrawRequest::Wait
+            };
+            assert_eq!(shell.redraw_request(), expected);
             assert!(!shell.is_event_captured());
         }
     }

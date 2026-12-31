@@ -13,6 +13,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_IMMENABLE
 
 use crate::dpi::{Position, Size};
 use crate::platform::windows::HWND;
+use crate::platform_impl::utf16_to_utf8_offset;
 
 pub struct ImeContext {
     hwnd: HWND,
@@ -73,7 +74,7 @@ impl ImeContext {
 
     unsafe fn get_composition_cursor(&self, text: &str) -> Option<usize> {
         let cursor = unsafe { ImmGetCompositionStringW(self.himc, GCS_CURSORPOS, null_mut(), 0) };
-        (cursor >= 0).then(|| text.chars().take(cursor as _).map(|c| c.len_utf8()).sum())
+        (cursor >= 0).then(|| utf16_to_utf8_offset(text, cursor as usize))
     }
 
     unsafe fn get_composition_string(&self, gcs_mode: u32) -> Option<String> {

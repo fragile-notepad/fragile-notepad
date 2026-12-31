@@ -821,14 +821,18 @@ impl ShapeWord {
         let is_simple_ascii =
             word.is_ascii() && !word.chars().any(|c| c.is_ascii_control() && c != '\t');
 
-        if is_simple_ascii && !word.is_empty() && {
-            let attrs_start = attrs_list.get_span(word_range.start);
-            attrs_list.spans_iter().all(|(other_range, other_attrs)| {
-                word_range.end <= other_range.start
-                    || other_range.end <= word_range.start
-                    || attrs_start.compatible(&other_attrs.as_attrs())
-            })
-        } {
+        let attrs_start = attrs_list.get_span(word_range.start);
+        // Gaps between styled spans use the default font, including a word's
+        // unstyled tail. Ignore spans outside this word on long highlighted lines.
+        if is_simple_ascii
+            && !word.is_empty()
+            && attrs_list
+                .spans
+                .overlapping(&word_range)
+                .all(|(_, attrs)| attrs_start.compatible(&attrs.as_attrs()))
+            && (attrs_start.compatible(&attrs_list.defaults())
+                || attrs_list.spans.gaps(&word_range).next().is_none())
+        {
             shaping.run(
                 &mut glyphs,
                 font_system,
@@ -841,8 +845,8 @@ impl ShapeWord {
         } else {
             // Complex text path: Full grapheme iteration and attribute processing
             let mut start_run = word_range.start;
-            let mut attrs = attrs_list.defaults();
-            for (egc_i, _egc) in word.grapheme_indices(true) {
+            let mut attrs = attrs_start;
+            for (egc_i, _egc) in word.grapheme_indices(true).skip(1) {
                 let start_egc = word_range.start + egc_i;
                 let attrs_egc = attrs_list.get_span(start_egc);
                 if !attrs.compatible(&attrs_egc) {
@@ -1103,11 +1107,10 @@ impl ShapeSpan {
         // Early-out: skip font lookup and span iteration when no decorations exist.
         // For plain text (the common case) this is a single bool check.
         let any_decoration = attrs_list.defaults().text_decoration.has_decoration()
-            || attrs_list.spans_iter().any(|(range, attr_owned)| {
-                let start = range.start.max(span_range.start);
-                let end = range.end.min(span_range.end);
-                start < end && attr_owned.as_attrs().text_decoration.has_decoration()
-            });
+            || attrs_list
+                .spans
+                .overlapping(&span_range)
+                .any(|(_, attrs)| attrs.as_attrs().text_decoration.has_decoration());
 
         if any_decoration {
             // Get font metrics once from the primary glyph of this shape span
@@ -1126,13 +1129,10 @@ impl ShapeSpan {
                 // Track which sub-ranges of span_range are covered by explicit spans
                 let mut covered_end = span_range.start;
 
-                for (range, attr_owned) in attrs_list.spans_iter() {
+                for (range, attr_owned) in attrs_list.spans.overlapping(&span_range) {
                     // Compute intersection with our shape span's byte range
                     let start = range.start.max(span_range.start);
                     let end = range.end.min(span_range.end);
-                    if start >= end {
-                        continue;
-                    }
 
                     // Check the gap before this span (covered by defaults)
                     if covered_end < start {
@@ -1300,12 +1300,10 @@ impl ShapeLine {
         }
     }
 
-    /// Shape a line into a set of spans, using a scratch buffer. If [`unicode_bidi::BidiInfo`]
-    /// detects multiple paragraphs, they will be joined.
+    /// Shape a line into a set of spans, using a scratch buffer.
     ///
-    /// # Panics
-    ///
-    /// Will panic if `line` contains multiple paragraphs that do not have matching direction
+    /// If Unicode paragraph separators occur inside the line, the first
+    /// paragraph sets the line direction. Each span keeps its own direction.
     pub fn new(
         font_system: &mut FontSystem,
         line: &str,
@@ -1321,10 +1319,6 @@ impl ShapeLine {
     /// See [`Self::new`].
     ///
     /// Reuses as much of the pre-existing internal allocations as possible.
-    ///
-    /// # Panics
-    ///
-    /// Will panic if `line` contains multiple paragraphs that do not have matching direction
     pub fn build(
         &mut self,
         font_system: &mut FontSystem,
@@ -1346,26 +1340,19 @@ impl ShapeLine {
         cached_spans.extend(spans.drain(..).rev());
 
         let bidi = unicode_bidi::BidiInfo::new(line, None);
-        let rtl = if bidi.paragraphs.is_empty() {
-            false
-        } else {
-            bidi.paragraphs[0].level.is_rtl()
-        };
+        let rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
+        let mut levels = bidi.levels;
 
         log::trace!("Line {}: '{}'", if rtl { "RTL" } else { "LTR" }, line);
 
         for para_info in &bidi.paragraphs {
-            let line_rtl = para_info.level.is_rtl();
-            assert_eq!(line_rtl, rtl);
-
             let line_range = para_info.range.clone();
-            let levels = Self::adjust_levels(&unicode_bidi::Paragraph::new(&bidi, para_info));
+            Self::adjust_levels(para_info, line, &bidi.original_classes, &mut levels);
 
-            // Find consecutive level runs. We use this to create Spans.
-            // Each span is a set of characters with equal levels.
+            // Grow the reused vector by direction runs. A long source line
+            // often needs just one span regardless of its byte length.
             let mut start = line_range.start;
             let mut run_level = levels[start];
-            spans.reserve(line_range.end - start + 1);
 
             for (i, &new_level) in levels
                 .iter()
@@ -1381,7 +1368,7 @@ impl ShapeLine {
                         line,
                         attrs_list,
                         start..i,
-                        line_rtl,
+                        rtl,
                         run_level,
                         shaping,
                     );
@@ -1396,7 +1383,7 @@ impl ShapeLine {
                 line,
                 attrs_list,
                 start..line_range.end,
-                line_rtl,
+                rtl,
                 run_level,
                 shaping,
             );
@@ -1457,16 +1444,18 @@ impl ShapeLine {
         font_system.shape_buffer.spans = cached_spans;
     }
 
-    // A modified version of first part of unicode_bidi::bidi_info::visual_run
-    fn adjust_levels(para: &unicode_bidi::Paragraph) -> Vec<unicode_bidi::Level> {
+    // Adjust each paragraph in place so embedded separators do not make us
+    // copy and rescan the entire line once per paragraph.
+    fn adjust_levels(
+        para: &unicode_bidi::ParagraphInfo,
+        text: &str,
+        classes: &[unicode_bidi::BidiClass],
+        levels: &mut [unicode_bidi::Level],
+    ) {
         use unicode_bidi::BidiClass::{B, BN, FSI, LRE, LRI, LRO, PDF, PDI, RLE, RLI, RLO, S, WS};
-        let text = para.info.text;
-        let levels = &para.info.levels;
-        let original_classes = &para.info.original_classes;
-
-        let mut levels = levels.clone();
-        let line_classes = &original_classes[..];
-        let line_levels = &mut levels[..];
+        let text = &text[para.range.clone()];
+        let line_classes = &classes[para.range.clone()];
+        let line_levels = &mut levels[para.range.clone()];
 
         // Reset some whitespace chars to paragraph level.
         // <http://www.unicode.org/reports/tr9/#L1>
@@ -1495,19 +1484,14 @@ impl ShapeLine {
                 }
             }
             if let (Some(from), Some(to)) = (reset_from, reset_to) {
-                for level in &mut line_levels[from..to] {
-                    *level = para.para.level;
-                }
+                line_levels[from..to].fill(para.level);
                 reset_from = None;
                 reset_to = None;
             }
         }
         if let Some(from) = reset_from {
-            for level in &mut line_levels[from..] {
-                *level = para.para.level;
-            }
+            line_levels[from..].fill(para.level);
         }
-        levels
     }
 
     // A modified version of second part of unicode_bidi::bidi_info::visual run
@@ -3055,5 +3039,56 @@ impl ShapeLine {
         scratch.visual_lines.append(&mut cached_visual_lines);
         scratch.cached_visual_lines = cached_visual_lines;
         scratch.glyph_sets = cached_glyph_sets;
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    fn fonts() -> FontSystem {
+        let mut db = fontdb::Database::new();
+        db.load_font_file("fonts/Inter-Regular.ttf").unwrap();
+        db.load_font_file("fonts/NotoSansHebrew.ttf").unwrap();
+        db.load_font_file("fonts/FiraMono-Medium.ttf").unwrap();
+        FontSystem::new_with_locale_and_db("en-US".into(), db)
+    }
+
+    #[test]
+    fn mixed_direction_paragraphs_keep_both_runs() {
+        let mut fonts = fonts();
+        let attrs = AttrsList::new(&Attrs::new().family(Family::Name("Inter")));
+        for (text, rtl) in [("A\u{1c}א", false), ("א\u{2029}A", true)] {
+            let line = ShapeLine::new(&mut fonts, text, &attrs, Shaping::Advanced, 8);
+            assert_eq!(line.rtl, rtl);
+            assert_eq!(line.spans.first().unwrap().level.is_rtl(), rtl);
+            assert_eq!(line.spans.last().unwrap().level.is_rtl(), !rtl);
+            let letters: String = line
+                .spans
+                .iter()
+                .flat_map(|span| &span.words)
+                .flat_map(|word| &word.glyphs)
+                .map(|glyph| &text[glyph.start..glyph.end])
+                .filter(|cluster| matches!(*cluster, "A" | "א"))
+                .collect();
+            assert_eq!(letters, if rtl { "אA" } else { "Aא" });
+        }
+    }
+
+    #[test]
+    fn styled_ascii_prefix_does_not_change_the_default_tail() {
+        let mut fonts = fonts();
+        let mut attrs = AttrsList::new(&Attrs::new().family(Family::Name("Inter")));
+        attrs.add_span(0..2, &Attrs::new().family(Family::Name("Fira Mono")));
+        let line = ShapeLine::new(&mut fonts, "Hello", &attrs, Shaping::Advanced, 8);
+        let families: Vec<_> = line.spans[0].words[0]
+            .glyphs
+            .iter()
+            .map(|g| fonts.db().face(g.font_id).unwrap().families[0].0.as_str())
+            .collect();
+        assert_eq!(
+            families,
+            ["Fira Mono", "Fira Mono", "Inter", "Inter", "Inter"]
+        );
     }
 }

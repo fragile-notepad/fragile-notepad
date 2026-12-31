@@ -60,7 +60,17 @@ where
     ///
     /// If any of the children have a [`Length::Fill`] strategy, you will need to
     /// call [`Column::width`] or [`Column::height`] accordingly.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the number of keys does not match the number of children.
     pub fn from_vecs(keys: Vec<Key>, children: Vec<Element<'a, Message, Theme, Renderer>>) -> Self {
+        assert_eq!(
+            keys.len(),
+            children.len(),
+            "keyed column must have one key per child"
+        );
+
         Self {
             spacing: 0.0,
             padding: Padding::ZERO,
@@ -207,10 +217,21 @@ where
 
         let state = state.downcast_mut::<State<Key>>();
 
+        // The insertion/removal search below does not handle replacements.
+        // A different page can occupy the same slot with the same widget type.
+        let changed = state.keys != self.keys;
+        if changed && state.keys.len() == self.keys.len() {
+            for ((old, new), child) in state.keys.iter().zip(&self.keys).zip(children.iter_mut()) {
+                if old != new {
+                    *child = Tree::empty();
+                }
+            }
+        }
+
         tree::diff_children_custom_with_search(
             children,
             &mut self.children,
-            |tree, child| child.as_widget_mut().diff(tree),
+            |tree, child| tree.diff(child),
             |index| {
                 self.keys.get(index).or_else(|| self.keys.last()).copied()
                     != Some(state.keys[index])
@@ -218,7 +239,7 @@ where
             |child| Tree::new(child.as_widget()),
         );
 
-        if state.keys != self.keys {
+        if changed {
             state.keys.clone_from(&self.keys);
         }
 
@@ -379,5 +400,16 @@ where
 {
     fn from(column: Column<'a, Key, Message, Theme, Renderer>) -> Self {
         Self::new(column)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "keyed column must have one key per child")]
+    fn from_vecs_rejects_mismatched_lengths() {
+        let _ = Column::<u8, ()>::from_vecs(vec![1], vec![]);
     }
 }

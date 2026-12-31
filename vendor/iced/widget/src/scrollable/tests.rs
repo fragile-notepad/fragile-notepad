@@ -105,6 +105,28 @@ fn update(
 }
 
 #[test]
+fn keyed_pages_keep_scroll_only_for_the_same_page_and_widget() {
+    fn show(tree: &mut Tree, page: u8, content: Element<'_, (), Theme, ()>) {
+        let mut column = crate::keyed::Column::new().push(page, content);
+        tree.diff(&mut column as &mut dyn Widget<(), Theme, ()>);
+    }
+
+    let mut tree = Tree::empty();
+    show(&mut tree, 0, crate::Space::new().height(100).into());
+    show(&mut tree, 0, smooth_widget().into());
+    let state = tree.children[0].state.downcast_mut::<State>();
+    state.scroll_to(AbsoluteOffset {
+        x: None,
+        y: Some(30.0),
+    });
+    for (page, expected) in [(0, 30.0), (1, 0.0)] {
+        show(&mut tree, page, smooth_widget().into());
+        let state = tree.children[0].state.downcast_ref::<State>();
+        assert_eq!(state.offset_y, Offset::Absolute(expected));
+    }
+}
+
+#[test]
 fn changing_scrollable_identity_resets_position_and_pending_interactions() {
     let make = |id| smooth_widget().id(id);
     let mut scrollable = make("first");

@@ -446,69 +446,17 @@ impl SingleByteEncoder {
                                 // `converted <= length` now
                             }
                             None => {
-                                // At this point, we need to know if we
-                                // have a surrogate.
-                                let high_bits = non_ascii & 0xFC00u16;
-                                if high_bits == 0xD800u16 {
-                                    // high surrogate
-                                    if converted + 1 == length {
-                                        // End of buffer. This surrogate is unpaired.
-                                        return (
-                                            EncoderResult::Unmappable('\u{FFFD}'),
-                                            converted + 1, // +1 `for non_ascii`
-                                            converted,
-                                        );
-                                    }
-                                    // Safety: convered < length from outside the match, and `converted + 1 != length`,
-                                    // So `converted + 1 < length` as well. We're in bounds
-                                    let second =
-                                        u32::from(unsafe { *src.get_unchecked(converted + 1) });
-                                    if second & 0xFC00u32 != 0xDC00u32 {
-                                        return (
-                                            EncoderResult::Unmappable('\u{FFFD}'),
-                                            converted + 1, // +1 `for non_ascii`
-                                            converted,
-                                        );
-                                    }
-                                    // The next code unit is a low surrogate.
-                                    let astral: char = unsafe {
-                                        // Safety: We can rely on non_ascii being 0xD800-0xDBFF since the high bits are 0xD800
-                                        // Then, (non_ascii << 10 - 0xD800 << 10) becomes between (0 to 0x3FF) << 10, which is between
-                                        // 0x400 to 0xffc00. Adding the 0x10000 gives a range of 0x10400 to 0x10fc00. Subtracting the 0xDC00
-                                        // gives 0x2800 to 0x102000
-                                        // The second term is between 0xDC00 and 0xDFFF from the check above. This gives a maximum
-                                        // possible range of (0x10400 + 0xDC00) to (0x102000 + 0xDFFF) which is 0x1E000 to 0x10ffff.
-                                        // This is in range.
-                                        //
-                                        // From a Unicode principles perspective this can also be verified as we have checked that `non_ascii` is a high surrogate
-                                        // (0xD800..=0xDBFF), and that `second` is a low surrogate (`0xDC00..=0xDFFF`), and we are applying reverse of the UTC16 transformation
-                                        // algorithm <https://en.wikipedia.org/wiki/UTF-16#Code_points_from_U+010000_to_U+10FFFF>, by applying the high surrogate - 0xD800 to the
-                                        // high ten bits, and the low surrogate - 0xDc00 to the low ten bits, and then adding 0x10000
-                                        ::core::char::from_u32_unchecked(
-                                            (u32::from(non_ascii) << 10) + second
-                                                - (((0xD800u32 << 10) - 0x1_0000u32) + 0xDC00u32),
-                                        )
-                                    };
-                                    return (
-                                        EncoderResult::Unmappable(astral),
-                                        converted + 2, // +2 `for non_ascii` and `second`
-                                        converted,
-                                    );
-                                }
-                                if high_bits == 0xDC00u16 {
-                                    // Unpaired low surrogate
-                                    return (
-                                        EncoderResult::Unmappable('\u{FFFD}'),
-                                        converted + 1, // +1 `for non_ascii`
-                                        converted,
-                                    );
-                                }
+                                // A surrogate pair can extend past the output limit.
+                                // Reporting it consumes input without writing a byte.
+                                let ch = char::decode_utf16(src[converted..].iter().copied())
+                                    .next()
+                                    .expect("the unmappable code unit is still in the input")
+                                    .unwrap_or(char::REPLACEMENT_CHARACTER);
                                 return (
-                                    EncoderResult::unmappable_from_bmp(non_ascii),
-                                    converted + 1, // +1 `for non_ascii`
+                                    EncoderResult::Unmappable(ch),
+                                    converted + ch.len_utf16(),
                                     converted,
                                 );
-                                // Safety: This branch diverges, so no need to uphold invariants on `converted`
                             }
                         }
                         // Next, handle ASCII punctuation and non-ASCII without

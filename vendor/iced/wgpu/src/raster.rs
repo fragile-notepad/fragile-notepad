@@ -7,6 +7,16 @@ use wgpu::util::DeviceExt;
 
 use std::sync::Arc;
 
+/// Both cached layers and retained frames use four bytes per pixel.
+pub(crate) fn supports_cache(format: wgpu::TextureFormat) -> bool {
+    use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+
+    matches!(
+        format,
+        Rgba8Unorm | Rgba8UnormSrgb | Bgra8Unorm | Bgra8UnormSrgb
+    )
+}
+
 /// A pipeline for compositing premultiplied cached pixels.
 #[derive(Debug, Clone)]
 pub struct Pipeline {

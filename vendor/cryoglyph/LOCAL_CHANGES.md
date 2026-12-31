@@ -14,6 +14,11 @@ Glyph preparations reuse CPU vertices and upload changed spans. Empty draws and
 atlas exhaustion invalidate draw state; lookups still mark atlas entries in use.
 Buffer growth releases handles without destroying buffers retained by pending draws.
 
+[`17d6afa`](https://github.com/iced-rs/cryoglyph/commit/17d6afa0e38909f27e0188c62eb32713209fcb6a)
+copies the old glyph texture on the GPU when the atlas grows. Mask and color
+atlases keep their glyph coordinates. The copy runs between uploads to the old
+and new textures, and pending draws can still read the old texture.
+
 ## Checks
 
 Run the library tests from the application root:

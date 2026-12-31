@@ -276,17 +276,10 @@ impl State {
         let bytes = u64::from(size.width)
             .checked_mul(u64::from(size.height))
             .and_then(|pixels| pixels.checked_mul(4));
-        let supported = matches!(
-            engine.format,
-            wgpu::TextureFormat::Rgba8Unorm
-                | wgpu::TextureFormat::Rgba8UnormSrgb
-                | wgpu::TextureFormat::Bgra8Unorm
-                | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
         let limit = engine.device.limits().max_texture_dimension_2d;
         let Some(clear) = clear.filter(|_| {
             self.enabled
-                && supported
+                && raster::supports_cache(engine.format)
                 && size.width > 0
                 && size.height > 0
                 && size.width <= limit

@@ -1,7 +1,7 @@
 //! Search controls exercised through widget events and the CPU renderer.
 use std::time::{Duration, Instant};
 
-use fragile_notepad::core::{Document, DocumentId, FindState};
+use fragile_notepad::core::{Document, DocumentId, FindState, SearchMode};
 use fragile_notepad::message::{AdvancedSearchTab, Message, SearchScope};
 use fragile_notepad::search_dialog::SearchDialogState;
 use fragile_notepad::ui::{advanced_search_panel, find_panel, motion};
@@ -704,11 +704,12 @@ fn inline_search_keeps_controls_visible_at_the_workbench_minimum_width() {
                     controls.label(label),
                 );
                 assert!(
-                    matches!(messages.as_slice(), [message] if match (label, message) {
-                        ("Aa", Message::FindCaseSensitiveToggled(true)) | ("ab", Message::FindWholeWordToggled(true)) => true,
-                        (".*", Message::FindModeSelected(fragile_notepad::core::SearchMode::Regex)) => true,
-                        _ => false,
-                    }),
+                    matches!(
+                        (label, messages.as_slice()),
+                        ("Aa", [Message::FindCaseSensitiveToggled(true)])
+                            | ("ab", [Message::FindWholeWordToggled(true)])
+                            | (".*", [Message::FindModeSelected(SearchMode::Regex)])
+                    ),
                     "inline {label}: {messages:?}"
                 );
             }

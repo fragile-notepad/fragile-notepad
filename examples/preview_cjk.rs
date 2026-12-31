@@ -391,22 +391,10 @@ fn report_weight_face(
     label: &str,
     requested: font::Weight,
 ) -> String {
-    let glyph = paragraph
-        .buffer()
-        .layout_runs()
-        .flat_map(|run| run.glyphs)
-        .find(|glyph| {
-            source[glyph.start..glyph.end]
-                .chars()
-                .any(|ch| !ch.is_ascii())
-        })
-        .or_else(|| {
-            paragraph
-                .buffer()
-                .layout_runs()
-                .flat_map(|run| run.glyphs)
-                .next()
-        })
+    let glyphs = || paragraph.buffer().layout_runs().flat_map(|run| run.glyphs);
+    let glyph = glyphs()
+        .find(|glyph| !source[glyph.start..glyph.end].is_ascii())
+        .or_else(|| glyphs().next())
         .expect("comparison includes glyphs");
     let mut font_system = graphics::text::font_system()
         .write()

@@ -303,8 +303,10 @@ fn modern_syntax_presets_persist_and_highlight_distinct_token_roles() {
     use iced::advanced::text::highlighter::Highlighter as _;
     use iced::highlighter;
     for &theme in highlighter::Theme::VARIANTS {
-        let mut settings = EditorSettings::default();
-        settings.syntax_theme = theme;
+        let settings = EditorSettings {
+            syntax_theme: theme,
+            ..EditorSettings::default()
+        };
         assert_eq!(
             EditorSettings::from_xml_str(&settings.to_xml_string()).syntax_theme,
             theme.family()
@@ -405,8 +407,10 @@ fn legacy_syntax_names_migrate_to_families() {
 #[test]
 fn wrap_column_setting_round_trips_and_ignores_invalid_values() {
     for limit in [None, Some(80), Some(100), Some(120), Some(1000)] {
-        let mut settings = EditorSettings::default();
-        settings.wrap_column_limit = limit;
+        let settings = EditorSettings {
+            wrap_column_limit: limit,
+            ..EditorSettings::default()
+        };
         assert_eq!(
             EditorSettings::from_xml_str(&settings.to_xml_string()).wrap_column_limit,
             limit

@@ -29,8 +29,9 @@ impl Utf16Decoder {
     }
 
     pub fn additional_from_state(&self) -> usize {
-        1 + if self.lead_byte.is_some() { 1 } else { 0 }
-            + if self.lead_surrogate == 0 { 0 } else { 2 }
+        // A pending BMP code unit stored in lead_surrogate may be U+0000.
+        let pending_unit = self.pending_bmp || self.lead_surrogate != 0;
+        1 + usize::from(self.lead_byte.is_some()) + 2 * usize::from(pending_unit)
     }
 
     pub fn max_utf16_buffer_length(&self, byte_length: usize) -> Option<usize> {

@@ -274,13 +274,14 @@ impl Cache {
     pub fn trim(&mut self) {
         #[cfg(feature = "image")]
         {
-            self.receive();
             self.raster
                 .cache
                 .trim(&mut self.atlas, &mut self.icons, |_bind_group| {
                     #[cfg(not(target_arch = "wasm32"))]
                     self.worker.drop(_bind_group);
                 });
+            // Completed uploads have not had a chance to be drawn this frame.
+            self.receive();
         }
 
         #[cfg(feature = "svg")]

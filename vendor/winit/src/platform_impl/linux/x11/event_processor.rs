@@ -994,18 +994,24 @@ impl EventProcessor {
         if let Some(ic) =
             wt.ime.as_ref().and_then(|ime| ime.borrow().get_context(window as XWindow))
         {
-            let written = wt.xconn.lookup_utf8(ic, xev);
-            if !written.is_empty() {
-                let event = Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::Ime(Ime::Preedit(String::new(), None)),
-                };
-                callback(&self.target, event);
+            let commit = match composing_key_action(wt.xconn.lookup_utf8(ic, xev)) {
+                ComposingKeyAction::Ignore => return,
+                ComposingKeyAction::Cancel => {
+                    wt.xconn.reset_ic(ic);
+                    None
+                },
+                ComposingKeyAction::Commit(text) => Some(text),
+            };
 
+            self.is_composing = false;
+            let clear = Event::WindowEvent {
+                window_id,
+                event: WindowEvent::Ime(Ime::Preedit(String::new(), None)),
+            };
+            callback(&self.target, clear);
+            if let Some(text) = commit {
                 let event =
-                    Event::WindowEvent { window_id, event: WindowEvent::Ime(Ime::Commit(written)) };
-
-                self.is_composing = false;
+                    Event::WindowEvent { window_id, event: WindowEvent::Ime(Ime::Commit(text)) };
                 callback(&self.target, event);
             }
         }
@@ -1836,6 +1842,33 @@ impl EventProcessor {
     fn window_exists(&self, window_id: xproto::Window) -> bool {
         self.with_window(window_id, |_| ()).is_some()
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ComposingKeyAction {
+    Commit(String),
+    Cancel,
+    Ignore,
+}
+
+// XIM can return an unhandled key such as Escape or Backspace as a control character.
+fn composing_key_action(text: String) -> ComposingKeyAction {
+    match text.chars().next() {
+        Some('\u{1b}') => ComposingKeyAction::Cancel,
+        Some(first) if !first.is_control() => ComposingKeyAction::Commit(text),
+        _ => ComposingKeyAction::Ignore,
+    }
+}
+
+#[test]
+fn xim_distinguishes_escape_and_control_keys_from_text() {
+    use ComposingKeyAction::*;
+
+    assert_eq!(composing_key_action("\u{1b}".into()), Cancel);
+    for text in ["", "\u{8}", "\u{7f}"] {
+        assert_eq!(composing_key_action(text.into()), Ignore);
+    }
+    assert_eq!(composing_key_action("日本\n語".into()), Commit("日本\n語".into()));
 }
 
 fn pointer_motion_events(

@@ -2,6 +2,10 @@ use common::DrawTestCfg;
 use cosmic_text::Attrs;
 use fontdb::Family;
 
+#[expect(
+    dead_code,
+    reason = "Only the other rendering tests use the rich text and ellipsis options"
+)]
 mod common;
 
 #[test]

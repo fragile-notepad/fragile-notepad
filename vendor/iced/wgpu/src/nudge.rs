@@ -103,16 +103,19 @@ mod tests {
         assert_eq!(round(bounds).y, 11.0);
     }
 
-    /// `snap` saturates negative coordinates to zero, so it must only be
-    /// used on bounds that are known to be within the viewport, like
-    /// scissor rects.
     #[test]
-    fn snap_saturates_negative_coordinates() {
-        let bounds = Rectangle::new(Point::new(10.0, -50.0), Size::new(100.0, 100.0));
-
-        let snapped = snap(bounds).expect("Visible rectangle");
-
-        assert_eq!(snapped.y, 0);
-        assert_eq!(round(bounds).y, -50.0);
+    fn snap_clips_negative_edges_without_moving_the_opposite_edges() {
+        let bounds = Rectangle::new(Point::new(-2.0, -50.0), Size::new(12.4998, 100.0));
+        assert_eq!(
+            snap(bounds),
+            Some(Rectangle {
+                x: 0,
+                y: 0,
+                width: 11,
+                height: 50
+            })
+        );
+        assert_eq!(snap(bounds - Vector::new(11.0, 0.0)), None);
+        assert_eq!(snap(bounds - Vector::new(0.0, 50.0)), None);
     }
 }

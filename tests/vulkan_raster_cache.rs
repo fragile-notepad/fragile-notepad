@@ -653,9 +653,9 @@ fn reduced_budget_evicts_old_surfaces_and_falls_back_live_when_frame_is_pinned()
         assert_eq!(statistics.bytes, budget);
     }
     let viewport = begin_frame(&mut cached, 1.0);
-    for index in 0..2 {
+    for (index, token) in tokens.iter().enumerate() {
         cached.with_cached_layer(
-            &tokens[index],
+            token,
             1,
             rect(8.0 + index as f32 * 48.0, 8.0, 32.0, 24.0),
             |renderer| paint(renderer, index),

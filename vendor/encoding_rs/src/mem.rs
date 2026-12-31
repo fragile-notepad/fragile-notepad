@@ -1800,7 +1800,7 @@ pub fn convert_latin1_to_utf16(src: &[u8], dst: &mut [u16]) {
 /// # Safety
 ///
 /// If you want to convert into a `&mut str`, use
-/// `convert_utf16_to_str_partial()` instead of using this function
+/// `convert_latin1_to_str_partial()` instead of using this function
 /// together with the `unsafe` method `as_bytes_mut()` on `&mut str`.
 pub fn convert_latin1_to_utf8_partial(src: &[u8], dst: &mut [u8]) -> (usize, usize) {
     let src_len = src.len();
@@ -1856,7 +1856,7 @@ pub fn convert_latin1_to_utf8_partial(src: &[u8], dst: &mut [u8]) -> (usize, usi
 /// Note that this function may write garbage beyond the number of bytes
 /// indicated by the return value, so using a `&mut str` interpreted as
 /// `&mut [u8]` as the destination is not safe. If you want to convert into
-/// a `&mut str`, use `convert_utf16_to_str()` instead of this function.
+/// a `&mut str`, use `convert_latin1_to_str()` instead of this function.
 #[inline]
 pub fn convert_latin1_to_utf8(src: &[u8], dst: &mut [u8]) -> usize {
     assert!(
@@ -1878,8 +1878,11 @@ pub fn convert_latin1_to_utf8(src: &[u8], dst: &mut [u8]) -> usize {
 /// If the output isn't large enough, not all input is consumed.
 #[inline]
 pub fn convert_latin1_to_str_partial(src: &[u8], dst: &mut str) -> (usize, usize) {
-    let bytes: &mut [u8] = unsafe { dst.as_bytes_mut() };
-    let (read, written) = convert_latin1_to_utf8_partial(src, bytes);
+    // SAFETY: The converter writes UTF-8. We clear any trailing bytes it
+    // touched and finish clearing the last partial character below. A panic
+    // during conversion must also leave the borrowed string valid.
+    let mut bytes = scopeguard::guard(unsafe { dst.as_bytes_mut() }, |bytes| bytes.fill(0));
+    let (read, written) = convert_latin1_to_utf8_partial(src, &mut bytes);
     let len = bytes.len();
     let mut trail = written;
     let max = ::core::cmp::min(len, trail + MAX_STRIDE_SIZE);
@@ -1891,6 +1894,7 @@ pub fn convert_latin1_to_str_partial(src: &[u8], dst: &mut str) -> (usize, usize
         bytes[trail] = 0;
         trail += 1;
     }
+    let _ = scopeguard::ScopeGuard::into_inner(bytes);
     (read, written)
 }
 

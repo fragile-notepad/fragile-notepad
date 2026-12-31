@@ -98,16 +98,11 @@ fn missing_shared_chunk_keeps_intact_tabs_and_allows_new_saves() {
         writer.enqueue(saved).unwrap();
         writer.flush(&path).await.unwrap();
         let original = std::fs::read(&path).unwrap();
-        let remove_chunk = |text: &str| {
-            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-            std::fs::remove_file(chunks_path(&path).join(hash)).unwrap();
-        };
-
-        remove_chunk("latest only");
+        std::fs::remove_file(chunk_path(&path, "latest only")).unwrap();
         let fallback = load_with_fallback(&path).await.unwrap();
         assert_eq!(fallback.session, Some(session("shared")));
 
-        remove_chunk("shared");
+        std::fs::remove_file(chunk_path(&path, "shared")).unwrap();
         let loaded = load_with_fallback(&path).await.unwrap();
         assert!(loaded.warning.is_some());
         let recovered = loaded.session.unwrap();
@@ -223,20 +218,9 @@ fn garbage_collection_keeps_both_committed_generations() {
             read_previous(&path).await,
             Snapshot::Complete(session("second"))
         );
-        let root = chunks_path(&path);
-        assert!(
-            !root
-                .join(blake3::hash(b"first").to_hex().to_string())
-                .exists()
-        );
-        assert!(
-            root.join(blake3::hash(b"second").to_hex().to_string())
-                .exists()
-        );
-        assert!(
-            root.join(blake3::hash(b"third").to_hex().to_string())
-                .exists()
-        );
+        assert!(!chunk_path(&path, "first").exists());
+        assert!(chunk_path(&path, "second").exists());
+        assert!(chunk_path(&path, "third").exists());
         std::fs::remove_file(&path).unwrap();
         let fallback = load_with_fallback(&path).await.unwrap();
         assert_eq!(fallback.session, Some(session("second")));
@@ -254,8 +238,7 @@ fn unchanged_chunks_are_reused_and_damaged_chunks_are_repaired() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         writer.enqueue(expected.clone()).unwrap();
         writer.flush(&path).await.unwrap();
-        let chunk =
-            chunks_path(&path).join(blake3::hash(b"same recovery bytes").to_hex().to_string());
+        let chunk = chunk_path(&path, "same recovery bytes");
         let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
         std::fs::File::options()
             .write(true)
@@ -353,6 +336,10 @@ fn test_dir(name: &str) -> PathBuf {
             .unwrap()
             .as_nanos()
     ))
+}
+
+fn chunk_path(path: &Path, text: &str) -> PathBuf {
+    chunks_path(path).join(blake3::hash(text.as_bytes()).to_hex())
 }
 
 async fn read_current(path: &Path) -> Snapshot {

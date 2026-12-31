@@ -8,6 +8,25 @@ The upstream package source, manifests, tests, fixtures, and license files are
 preserved here. The application supplies fonts from the operating system; this
 patch does not contain or generate Apple font data.
 
+## Text shaping
+
+- [`1e0074c839`](https://github.com/pop-os/cosmic-text/commit/1e0074c83926041c16f9ee76afafe91819927013)
+  keeps the first paragraph's direction when an editor line contains paragraphs
+  with different directions. The local version adjusts each paragraph's levels
+  in place to avoid copying and scanning the whole line for every separator.
+- [`ae81b6e561`](https://github.com/pop-os/cosmic-text/commit/ae81b6e56159c98c9f6f9927fb8078d6eb4081ec)
+  keeps the default font in unstyled parts of an ASCII word after a styled
+  prefix. The local version checks only spans that overlap the word and skips
+  the empty run before a styled first character.
+
+The span vector grows with the number of bidirectional runs. A long line in one
+direction no longer reserves a span per byte. Decoration lookup visits only
+style ranges that overlap each run.
+
+The rendering tests share `DrawTestCfg` across separate test executables. The
+plain text and decoration tests mark their unused options as expected. The
+ellipsis tests exercise all options and keep the unused code check enabled.
+
 ## Linux generic fonts
 
 Set default family names before loading system fonts so Fontconfig's generic

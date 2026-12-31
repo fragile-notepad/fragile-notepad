@@ -30,6 +30,11 @@ These patches adapt Iced to Fragile Notepad's
 | `3542404b15` | Read gradient quad snap flags from their correct vertex offset |
 | `ee455ef9bb` | Render gradient quad shadows with shared solid-quad shadow logic |
 | `ba94c520a1` | Render single-stop gradients correctly |
+| `490cd152d` | Use the underscore names of Clippy lints without changing their levels |
+| `90dec30cc`, `c2cf7905a` | Rebuild keyed child state when its widget type changes and reject mismatched key and child counts at construction |
+| `a46f0a93b` | Clip negative scissor edges without shifting the right or bottom edge |
+| `21784497e` | Trim the image cache before collecting completed uploads so the next frame can use them |
+| `324e329fb` | Prefer 8-bit RGBA or BGRA window formats over HDR formats so both drawing caches can use the window format |
 
 ## Continuous tab gestures
 
@@ -48,6 +53,10 @@ These patches adapt Iced to Fragile Notepad's
 
 ## Application patches
 
+- Reset a replaced keyed child even when the list length stays the same.
+  Settings categories and shortcut groups start at the top when switched and
+  keep their scroll position when the same page redraws.
+- Compile the optional backend preparation delay only for native wgpu builds.
 - Read window state and normal bounds together with `window::placement`.
   For borderless windows on Windows, use `GetWindowPlacement` to recover
   the normal rectangle even after a move followed immediately by minimization.

@@ -153,11 +153,12 @@ impl KeyEventBuilder {
                     MatchResult::TokenToRemove(pending_token)
                 },
                 WM_DEADCHAR | WM_SYSDEADCHAR => {
+                    let Some(event_info) = self.event_info.lock().unwrap().take() else {
+                        // The key press was dispatched before this message arrived.
+                        return MatchResult::Nothing;
+                    };
                     let pending_token = self.pending.add_pending();
                     *result = ProcResult::Value(0);
-                    // At this point, we know that there isn't going to be any more events related
-                    // to this key press
-                    let event_info = self.event_info.lock().unwrap().take().unwrap();
                     let ev = event_info.finalize();
                     MatchResult::MessagesToDispatch(self.pending.complete_pending(
                         pending_token,
@@ -1239,4 +1240,16 @@ pub(crate) fn scancode_to_physicalkey(scancode: u32) -> PhysicalKey {
         0xe030 => KeyCode::AudioVolumeUp,
         _ => return PhysicalKey::Unidentified(NativeKeyCode::Windows(scancode as u16)),
     })
+}
+
+#[test]
+fn late_dead_key_messages_do_not_queue_another_press() {
+    let builder = KeyEventBuilder::default();
+    for message in [WM_DEADCHAR, WM_SYSDEADCHAR] {
+        let mut result = ProcResult::DefWindowProc(0);
+        let events = builder.process_message(std::ptr::null_mut(), message, 0, 0, &mut result);
+        assert!(events.is_empty());
+        assert!(matches!(result, ProcResult::DefWindowProc(_)));
+        assert!(builder.pending.pending.lock().unwrap().is_empty());
+    }
 }

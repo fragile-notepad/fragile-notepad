@@ -188,13 +188,7 @@ impl State {
             )
             .map(|geometry| (scale, geometry))
         });
-        let supported = matches!(
-            renderer.engine.format,
-            wgpu::TextureFormat::Rgba8Unorm
-                | wgpu::TextureFormat::Rgba8UnormSrgb
-                | wgpu::TextureFormat::Bgra8Unorm
-                | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
+        let supported = raster::supports_cache(renderer.engine.format);
         let Some((scale, geometry)) = geometry.filter(|_| supported && self.captures.is_empty())
         else {
             return self.live();

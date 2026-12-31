@@ -7,6 +7,20 @@ window lifecycle events.
 - Upstream: https://github.com/iced-rs/winit
 - License: [Apache-2.0](LICENSE)
 
+## Desktop input and DPI backports
+
+Adapted from [rust-windowing/winit](https://github.com/rust-windowing/winit)
+for the Iced fork's 0.30 event API.
+
+| Upstream commits | Change |
+| --- | --- |
+| `4ef144b`, `d559b05` | Convert Windows and macOS IME cursor positions from UTF-16 units to UTF-8 byte offsets. A position inside a surrogate pair moves to the start of the character. |
+| `1090888` | Ignore Windows dead-key messages that arrive after the key press was dispatched. |
+| `0163406` | Convert horizontal wheel deltas to floating point before reversing direction in both Windows input paths. |
+| `4a0fd4d` | Acquire a Windows device context only for the legacy DPI query and release it after use. |
+| `291096a` | Cancel X11 preedit on Escape and ignore other unhandled control characters. Keep the empty preedit event before a text commit. |
+| `f0a8348` | Keep Wayland text input until its seat is removed so unplugging a device leaves the IME working. |
+
 ## Windows precision touchpads
 
 - Use Direct Manipulation for two-axis physical pixel deltas and native inertia.

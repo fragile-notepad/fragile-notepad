@@ -36,6 +36,19 @@ use windows as platform;
 
 pub use self::platform::*;
 
+/// Map a native IME cursor to a byte offset in the preedit text. Round a split
+/// surrogate pair down to its start and clamp oversized offsets to the end.
+#[cfg(any(windows_platform, macos_platform, test))]
+fn utf16_to_utf8_offset(text: &str, mut units: usize) -> usize {
+    for (byte, ch) in text.char_indices() {
+        if units < ch.len_utf16() {
+            return byte;
+        }
+        units -= ch.len_utf16();
+    }
+    text.len()
+}
+
 /// Helper for converting between platform-specific and generic
 /// [`VideoModeHandle`]/[`MonitorHandle`]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,3 +92,11 @@ impl From<Fullscreen> for RootFullscreen {
     not(orbital_platform),
 ))]
 compile_error!("The platform you're compiling for is not supported by winit");
+
+#[test]
+fn ime_cursor_preserves_the_prefix_around_surrogate_pairs() {
+    let text = "あ😀b";
+    let offsets = [0, 1, 2, 3, 4, usize::MAX].map(|units| utf16_to_utf8_offset(text, units));
+    assert_eq!(offsets, [0, 3, 3, 7, 8, 8]);
+    assert_eq!(utf16_to_utf8_offset("", 1), 0);
+}

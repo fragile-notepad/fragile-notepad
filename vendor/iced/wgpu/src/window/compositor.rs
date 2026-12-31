@@ -110,31 +110,8 @@ impl Compositor {
             .and_then(|surface| {
                 let capabilities = surface.get_capabilities(&adapter);
 
-                let formats = capabilities.formats.iter().copied();
-
-                log::info!("Available formats: {formats:#?}");
-
-                const BLACKLIST: &[wgpu::TextureFormat] = &[
-                    wgpu::TextureFormat::Rgb10a2Unorm,
-                    wgpu::TextureFormat::Rgb10a2Uint,
-                ];
-
-                let mut formats = formats.filter(|format| {
-                    format.required_features() == wgpu::Features::empty()
-                        && !BLACKLIST.contains(format)
-                });
-
-                let format = if color::GAMMA_CORRECTION {
-                    formats.find(wgpu::TextureFormat::is_srgb)
-                } else {
-                    formats.find(|format| !wgpu::TextureFormat::is_srgb(format))
-                };
-
-                let format = format.or_else(|| {
-                    log::warn!("No format found!");
-
-                    capabilities.formats.first().copied()
-                });
+                log::info!("Available formats: {:#?}", capabilities.formats);
+                let format = preferred_format(&capabilities.formats, color::GAMMA_CORRECTION);
 
                 let alpha_modes = capabilities.alpha_modes;
 
@@ -235,6 +212,17 @@ impl Compositor {
 
         Err(Error::RequestDeviceFailed(errors))
     }
+}
+
+/// Prefer an 8-bit target with the requested color space even if the adapter
+/// lists an HDR format first. Other targets still support direct drawing.
+fn preferred_format(formats: &[wgpu::TextureFormat], srgb: bool) -> Option<wgpu::TextureFormat> {
+    formats
+        .iter()
+        .copied()
+        .filter(|format| crate::raster::supports_cache(*format))
+        .min_by_key(|format| format.is_srgb() != srgb)
+        .or_else(|| formats.first().copied())
 }
 
 /// Build renderer resources and collect failures before the compositor is exposed.
@@ -590,8 +578,19 @@ pub fn present_mode_from_env() -> Option<wgpu::PresentMode> {
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{Settings, preferred_format};
     use crate::core::backend;
+
+    #[test]
+    fn window_format_prefers_cacheable_pixels_over_hdr() {
+        use wgpu::TextureFormat::{Bgra8Unorm, Rgb10a2Unorm, Rgba8UnormSrgb, Rgba16Float};
+
+        let formats = [Rgba16Float, Rgb10a2Unorm, Rgba8UnormSrgb, Bgra8Unorm];
+        assert_eq!(preferred_format(&formats, false), Some(Bgra8Unorm));
+        assert_eq!(preferred_format(&formats, true), Some(Rgba8UnormSrgb));
+        assert_eq!(preferred_format(&formats[..3], false), Some(Rgba8UnormSrgb));
+        assert_eq!(preferred_format(&formats[..1], false), Some(Rgba16Float));
+    }
 
     #[test]
     fn live_vsync_compares_the_existing_backend_mode() {

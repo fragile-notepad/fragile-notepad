@@ -1805,7 +1805,7 @@ unsafe fn public_window_callback_inner(
             use crate::event::MouseScrollDelta::LineDelta;
 
             let value = (wparam >> 16) as i16;
-            let value = -value as f32 / WHEEL_DELTA as f32; // NOTE: inverted! See https://github.com/rust-windowing/winit/pull/2105/
+            let value = horizontal_wheel_delta(value);
 
             update_modifiers(window, userdata);
 
@@ -2662,7 +2662,7 @@ unsafe fn handle_raw_input(userdata: &ThreadMsgTargetData, data: RAWINPUT) {
         }
         if util::has_flag(button_flags as u32, RI_MOUSE_HWHEEL) {
             let button_data = unsafe { mouse.Anonymous.Anonymous.usButtonData } as i16;
-            let delta = -button_data as f32 / WHEEL_DELTA as f32;
+            let delta = horizontal_wheel_delta(button_data);
             userdata.send_event(Event::DeviceEvent {
                 device_id,
                 event: MouseWheel { delta: LineDelta(delta, 0.0) },
@@ -2699,6 +2699,11 @@ unsafe fn handle_raw_input(userdata: &ThreadMsgTargetData, data: RAWINPUT) {
     }
 }
 
+fn horizontal_wheel_delta(value: i16) -> f32 {
+    // Windows reports horizontal scrolling in the opposite direction. Widen before negating MIN.
+    -f32::from(value) / WHEEL_DELTA as f32
+}
+
 enum PointerMoveKind {
     /// Pointer entered to the window.
     Enter,
@@ -2732,4 +2737,11 @@ fn get_pointer_move_kind(
     } else {
         PointerMoveKind::None
     }
+}
+
+#[test]
+fn horizontal_wheel_preserves_direction_at_the_signed_limit() {
+    assert_eq!(horizontal_wheel_delta(i16::MIN), 32768.0 / WHEEL_DELTA as f32);
+    assert_eq!(horizontal_wheel_delta(120), -1.0);
+    assert_eq!(horizontal_wheel_delta(-120), 1.0);
 }
